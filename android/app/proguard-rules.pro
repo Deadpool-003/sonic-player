@@ -1,0 +1,4 @@
+-keep class androidx.media3.** { *; }
+-keep class com.ryanheise.audioservice.** { *; }
+-keep class com.ryanheise.just_audio.** { *; }
+-dontwarn androidx.media3.**

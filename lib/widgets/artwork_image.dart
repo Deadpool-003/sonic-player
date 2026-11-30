@@ -1,0 +1,135 @@
+import 'dart:io';
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/material.dart';
+import '../services/download_manager.dart';
+
+class ArtworkImage extends StatelessWidget {
+  final String url;
+  final double? width;
+  final double? height;
+  final double borderRadius;
+  final bool isCircle;
+  final IconData fallbackIcon;
+
+  const ArtworkImage({
+    super.key,
+    required this.url,
+    this.width,
+    this.height,
+    this.borderRadius = 10,
+    this.isCircle = false,
+    this.fallbackIcon = Icons.music_note_rounded,
+  });
+
+  String? _hqFallbackUrl(String original) {
+    if (original.contains('i.ytimg.com/vi/') &&
+        original.contains('maxresdefault.jpg')) {
+      return original.replaceAll('maxresdefault.jpg', 'hqdefault.jpg');
+    }
+    return null;
+  }
+
+  Widget _placeholder() {
+    return Container(
+      width: width,
+      height: height,
+      color: const Color(0xFF1C1C22),
+      child: Icon(
+        fallbackIcon,
+        color: Colors.white24,
+        size: (width != null && width! < 70) ? 24 : 48,
+      ),
+    );
+  }
+
+  Widget _wrapShape(Widget child) {
+    if (isCircle) return ClipOval(child: child);
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(borderRadius),
+      child: child,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (url.isEmpty) {
+      return _wrapShape(SizedBox(width: width, height: height, child: _placeholder()));
+    }
+
+    // Direct local file path support
+    if (url.startsWith('/') || url.startsWith('file://')) {
+      final path = url.startsWith('file://') ? Uri.parse(url).toFilePath() : url;
+      final file = File(path);
+      return _wrapShape(
+        SizedBox(
+          width: width,
+          height: height,
+          child: file.existsSync()
+              ? Image.file(
+                  file,
+                  width: width,
+                  height: height,
+                  fit: BoxFit.cover,
+                  filterQuality: FilterQuality.high,
+                )
+              : _placeholder(),
+        ),
+      );
+    }
+
+    final fallbackUrl = _hqFallbackUrl(url);
+    final isBareHq =
+        url.contains('i.ytimg.com/vi/') && url.contains('hqdefault.jpg');
+
+    Widget buildImg(String imgUrl, {bool cropBlackBars = false}) {
+      Widget img = CachedNetworkImage(
+        imageUrl: imgUrl,
+        width: width,
+        height: height,
+        fit: BoxFit.cover,
+        filterQuality: FilterQuality.high,
+        fadeInDuration: const Duration(milliseconds: 180),
+        placeholder: (_, _) {
+          final localArt = DownloadManager.instance.findLocalArtByUrl(url);
+          if (localArt != null) {
+            return Image.file(
+              File(localArt),
+              width: width,
+              height: height,
+              fit: BoxFit.cover,
+            );
+          }
+          return _placeholder();
+        },
+        errorWidget: (_, _, _) {
+          final localArt = DownloadManager.instance.findLocalArtByUrl(url);
+          if (localArt != null) {
+            return Image.file(
+              File(localArt),
+              width: width,
+              height: height,
+              fit: BoxFit.cover,
+            );
+          }
+          if (fallbackUrl != null && imgUrl != fallbackUrl) {
+            return buildImg(fallbackUrl, cropBlackBars: true);
+          }
+          return _placeholder();
+        },
+      );
+
+      if (cropBlackBars) {
+        img = Transform.scale(scale: 1.36, child: img);
+      }
+      return img;
+    }
+
+    return _wrapShape(
+      SizedBox(
+        width: width,
+        height: height,
+        child: buildImg(url, cropBlackBars: isBareHq),
+      ),
+    );
+  }
+}
