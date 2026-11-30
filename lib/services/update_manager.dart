@@ -39,7 +39,7 @@ class UpdateManager {
   /// Checks GitHub Releases once per app launch and pops up the update dialog if newer
   Future<void> checkOnStartup(BuildContext context) async {
     if (_checkedThisSession || !Platform.isAndroid) return;
-    if (githubOwner == 'YOUR_GITHUB_USERNAME') return;
+    if (githubOwner == 'Deadpool-003') return;
     _checkedThisSession = true;
 
     await Future.delayed(const Duration(seconds: 2));

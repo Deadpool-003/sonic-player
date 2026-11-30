@@ -1054,6 +1054,8 @@ class SonicTrackTile extends StatelessWidget {
 
         return SonicSwipeTrackRow(
           enabled: !compact,
+          rightLabel: 'Add to Queue',
+          leftLabel: 'Remove',
           onRightSwipe: () {
             audio.addToQueueEnd(track);
             if (context.mounted) {
@@ -1062,51 +1064,34 @@ class SonicTrackTile extends StatelessWidget {
                 ..showSnackBar(
                   SnackBar(
                     content: Text('Added "${track.title}" to queue'),
-                    duration: const Duration(seconds: 1),
+                    action: SnackBarAction(
+                      label: 'Undo',
+                      onPressed: () => audio.removeTrackFromQueue(track.id),
+                    ),
+                    duration: const Duration(seconds: 2),
                   ),
                 );
             }
           },
           onLeftSwipe: () {
-            final removedFromQueue = audio.removeTrackFromQueue(track.id);
-            if (removedFromQueue) {
-              if (context.mounted) {
-                ScaffoldMessenger.of(context)
-                  ..hideCurrentSnackBar()
-                  ..showSnackBar(
-                    SnackBar(
-                      content: Text('Removed "${track.title}" from queue'),
-                      action: SnackBarAction(
-                        label: 'Undo',
-                        onPressed: () => audio.addToQueueEnd(track),
-                      ),
-                      duration: const Duration(seconds: 2),
-                    ),
-                  );
-              }
-            } else if (liked) {
-              lib.toggleLike(track);
-              if (context.mounted) {
-                ScaffoldMessenger.of(context)
-                  ..hideCurrentSnackBar()
-                  ..showSnackBar(
-                    SnackBar(
-                      content: Text('Removed "${track.title}" from Liked'),
-                      action: SnackBarAction(
-                        label: 'Undo',
-                        onPressed: () => lib.toggleLike(track),
-                      ),
-                      duration: const Duration(seconds: 2),
-                    ),
-                  );
-              }
-            } else if (context.mounted) {
+            final removed = audio.removeTrackFromQueue(track.id);
+            if (context.mounted) {
               ScaffoldMessenger.of(context)
                 ..hideCurrentSnackBar()
                 ..showSnackBar(
-                  const SnackBar(
-                    content: Text('Track is not in queue'),
-                    duration: Duration(seconds: 1),
+                  SnackBar(
+                    content: Text(
+                      removed
+                          ? 'Removed "${track.title}" from queue'
+                          : '"${track.title}" is not in Up Next queue',
+                    ),
+                    action: removed
+                        ? SnackBarAction(
+                            label: 'Undo',
+                            onPressed: () => audio.addToQueueEnd(track),
+                          )
+                        : null,
+                    duration: const Duration(seconds: 2),
                   ),
                 );
             }
