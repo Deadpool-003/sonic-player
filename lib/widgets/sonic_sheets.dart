@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 import '../models/track.dart';
 import '../screens/player_screen.dart';
@@ -1256,18 +1257,15 @@ class MiniPlayerBar extends StatefulWidget {
 class _MiniPlayerBarState extends State<MiniPlayerBar>
     with SingleTickerProviderStateMixin {
   late final AnimationController _snapCtrl;
-  Animation<double>? _snapAnim;
   double _dragDx = 0.0;
   bool _armed = false;
 
   @override
   void initState() {
     super.initState();
-    _snapCtrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 240),
-    )..addListener(() {
-        if (_snapAnim != null) setState(() => _dragDx = _snapAnim!.value);
+    _snapCtrl = AnimationController.unbounded(vsync: this)
+      ..addListener(() {
+        setState(() => _dragDx = _snapCtrl.value);
       });
   }
 
@@ -1277,11 +1275,14 @@ class _MiniPlayerBarState extends State<MiniPlayerBar>
     super.dispose();
   }
 
-  void _springBack() {
-    _snapAnim = Tween<double>(begin: _dragDx, end: 0.0).animate(
-      CurvedAnimation(parent: _snapCtrl, curve: Curves.easeOutBack),
+  void _springBack([double velocity = 0.0]) {
+    final sim = SpringSimulation(
+      const SpringDescription(mass: 1.0, stiffness: 380.0, damping: 28.0),
+      _dragDx,
+      0.0,
+      velocity.clamp(-1200.0, 1200.0),
     );
-    _snapCtrl.forward(from: 0.0);
+    _snapCtrl.animateWith(sim);
     _armed = false;
   }
 
@@ -1314,24 +1315,29 @@ class _MiniPlayerBarState extends State<MiniPlayerBar>
 
         return GestureDetector(
           onTap: () => _openDeck(context, isPod),
+          onDoubleTap: () {
+            HapticFeedback.lightImpact();
+            audio.togglePlayPause();
+          },
           onHorizontalDragUpdate: (d) {
             if (_snapCtrl.isAnimating) _snapCtrl.stop();
-            final next = (_dragDx + d.delta.dx * 0.85).clamp(-86.0, 86.0);
-            final nowArmed = next.abs() >= 54.0;
+            final next = (_dragDx + d.delta.dx * 0.88).clamp(-90.0, 90.0);
+            final nowArmed = next.abs() >= 52.0;
             if (nowArmed && !_armed) HapticFeedback.selectionClick();
             _armed = nowArmed;
+            _snapCtrl.value = next;
             setState(() => _dragDx = next);
           },
           onHorizontalDragEnd: (details) {
-            final vx = details.primaryVelocity ?? 0;
-            if (_dragDx <= -54 || vx < -320) {
+            final vx = details.primaryVelocity ?? 0.0;
+            if (_dragDx <= -52 || vx < -320) {
               HapticFeedback.mediumImpact();
               if (isPod) {
                 audio.seekRelative(const Duration(seconds: 30));
               } else if (audio.hasNext) {
                 audio.playNext();
               }
-            } else if (_dragDx >= 54 || vx > 320) {
+            } else if (_dragDx >= 52 || vx > 320) {
               HapticFeedback.mediumImpact();
               if (isPod) {
                 audio.seekRelative(const Duration(seconds: -15));
@@ -1339,15 +1345,15 @@ class _MiniPlayerBarState extends State<MiniPlayerBar>
                 audio.playPrevious();
               }
             }
-            _springBack();
+            _springBack(vx * 0.14);
           },
           onHorizontalDragCancel: _springBack,
           onVerticalDragEnd: (details) {
-            final vy = details.primaryVelocity ?? 0;
-            if (vy < -280) {
+            final vy = details.primaryVelocity ?? 0.0;
+            if (vy < -260) {
               HapticFeedback.lightImpact();
               _openDeck(context, isPod);
-            } else if (vy > 320 && audio.player.playing) {
+            } else if (vy > 300 && audio.player.playing) {
               HapticFeedback.lightImpact();
               audio.togglePlayPause();
             }
@@ -1418,7 +1424,7 @@ class _MiniPlayerBarState extends State<MiniPlayerBar>
                         Expanded(
                           child: ClipRect(
                             child: Transform.translate(
-                              offset: Offset(_dragDx * 0.55, 0),
+                              offset: Offset(_dragDx * 0.60, 0),
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 mainAxisSize: MainAxisSize.min,

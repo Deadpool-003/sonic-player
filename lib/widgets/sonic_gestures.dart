@@ -1,5 +1,6 @@
 import 'dart:math';
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 import '../services/theme_manager.dart';
 
@@ -25,7 +26,7 @@ Route<T> sonicPlayerRoute<T>(Widget page) {
   );
 }
 
-/// Silky rubber-band swipe row: Right = Add to Queue, Left = Remove from Queue
+/// Spring-physics swipe row: Right = Add to Queue, Left = Remove from Queue
 class SonicSwipeTrackRow extends StatefulWidget {
   final Widget child;
   final bool enabled;
@@ -56,25 +57,19 @@ class SonicSwipeTrackRow extends StatefulWidget {
 
 class _SonicSwipeTrackRowState extends State<SonicSwipeTrackRow>
     with SingleTickerProviderStateMixin {
-  static const double _triggerThreshold = 62.0;
+  static const double _triggerThreshold = 60.0;
   static const double _maxExtent = 108.0;
 
   late final AnimationController _snapCtrl;
-  Animation<double>? _snapAnim;
-
   double _offset = 0.0;
   bool _armed = false;
 
   @override
   void initState() {
     super.initState();
-    _snapCtrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 220),
-    )..addListener(() {
-        if (_snapAnim != null) {
-          setState(() => _offset = _snapAnim!.value);
-        }
+    _snapCtrl = AnimationController.unbounded(vsync: this)
+      ..addListener(() {
+        setState(() => _offset = _snapCtrl.value);
       });
   }
 
@@ -84,11 +79,14 @@ class _SonicSwipeTrackRowState extends State<SonicSwipeTrackRow>
     super.dispose();
   }
 
-  void _springBack() {
-    _snapAnim = Tween<double>(begin: _offset, end: 0.0).animate(
-      CurvedAnimation(parent: _snapCtrl, curve: Curves.easeOutCubic),
+  void _springBack([double velocity = 0.0]) {
+    final sim = SpringSimulation(
+      const SpringDescription(mass: 1.0, stiffness: 380.0, damping: 28.0),
+      _offset,
+      0.0,
+      velocity.clamp(-1200.0, 1200.0),
     );
-    _snapCtrl.forward(from: 0.0);
+    _snapCtrl.animateWith(sim);
     _armed = false;
   }
 
@@ -96,30 +94,31 @@ class _SonicSwipeTrackRowState extends State<SonicSwipeTrackRow>
     if (!widget.enabled) return;
     if (_snapCtrl.isAnimating) _snapCtrl.stop();
 
-    final delta = details.delta.dx;
-    final damping = _offset.abs() >= _triggerThreshold ? 0.30 : 0.94;
-    final next = (_offset + delta * damping).clamp(-_maxExtent, _maxExtent);
+    final damping = _offset.abs() >= _triggerThreshold ? 0.28 : 0.94;
+    final next = (_offset + details.delta.dx * damping)
+        .clamp(-_maxExtent, _maxExtent);
     final nowArmed = next.abs() >= _triggerThreshold;
 
     if (nowArmed && !_armed) {
       HapticFeedback.selectionClick();
     }
     _armed = nowArmed;
+    _snapCtrl.value = next;
     setState(() => _offset = next);
   }
 
   void _onDragEnd(DragEndDetails details) {
     if (!widget.enabled) return;
-    final vx = details.primaryVelocity ?? 0;
+    final vx = details.primaryVelocity ?? 0.0;
 
-    if (_offset >= _triggerThreshold || (vx > 550 && _offset > 20)) {
+    if (_offset >= _triggerThreshold || (vx > 520 && _offset > 18)) {
       HapticFeedback.mediumImpact();
       widget.onRightSwipe();
-    } else if (_offset <= -_triggerThreshold || (vx < -550 && _offset < -20)) {
+    } else if (_offset <= -_triggerThreshold || (vx < -520 && _offset < -18)) {
       HapticFeedback.mediumImpact();
       widget.onLeftSwipe();
     }
-    _springBack();
+    _springBack(vx * 0.15);
   }
 
   @override
@@ -140,7 +139,7 @@ class _SonicSwipeTrackRowState extends State<SonicSwipeTrackRow>
       child: Stack(
         alignment: Alignment.center,
         children: [
-          if (_offset.abs() > 1.0)
+          if (_offset.abs() > 1.5)
             Positioned.fill(
               child: Container(
                 margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 3),
@@ -154,7 +153,7 @@ class _SonicSwipeTrackRowState extends State<SonicSwipeTrackRow>
                 alignment:
                     isRight ? Alignment.centerLeft : Alignment.centerRight,
                 child: Opacity(
-                  opacity: (progress * 1.2).clamp(0.0, 1.0),
+                  opacity: (progress * 1.25).clamp(0.0, 1.0),
                   child: Transform.scale(
                     scale: 0.84 + (0.22 * progress),
                     child: Row(
@@ -199,7 +198,7 @@ class _SonicSwipeTrackRowState extends State<SonicSwipeTrackRow>
   }
 }
 
-/// Live finger-tracking vertical swipe-to-dismiss wrapper for full-screen players
+/// Live 1:1 finger-tracking vertical swipe-to-dismiss wrapper with spring snap-back
 class SonicDismissiblePlayer extends StatefulWidget {
   final Widget child;
   final VoidCallback? onSwipeUp;
@@ -217,19 +216,14 @@ class SonicDismissiblePlayer extends StatefulWidget {
 class _SonicDismissiblePlayerState extends State<SonicDismissiblePlayer>
     with SingleTickerProviderStateMixin {
   late final AnimationController _snapCtrl;
-  Animation<double>? _snapAnim;
   double _dragY = 0.0;
 
   @override
   void initState() {
     super.initState();
-    _snapCtrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 240),
-    )..addListener(() {
-        if (_snapAnim != null) {
-          setState(() => _dragY = _snapAnim!.value);
-        }
+    _snapCtrl = AnimationController.unbounded(vsync: this)
+      ..addListener(() {
+        setState(() => _dragY = max(0.0, _snapCtrl.value));
       });
   }
 
@@ -239,39 +233,41 @@ class _SonicDismissiblePlayerState extends State<SonicDismissiblePlayer>
     super.dispose();
   }
 
-  void _springBack() {
-    _snapAnim = Tween<double>(begin: _dragY, end: 0.0).animate(
-      CurvedAnimation(parent: _snapCtrl, curve: Curves.easeOutCubic),
+  void _springBack([double velocity = 0.0]) {
+    final sim = SpringSimulation(
+      const SpringDescription(mass: 1.0, stiffness: 360.0, damping: 30.0),
+      _dragY,
+      0.0,
+      velocity.clamp(-1000.0, 1000.0),
     );
-    _snapCtrl.forward(from: 0.0);
+    _snapCtrl.animateWith(sim);
   }
 
   @override
   Widget build(BuildContext context) {
     final screenH = MediaQuery.of(context).size.height;
     final progress = (_dragY / (screenH * 0.45)).clamp(0.0, 1.0);
-    final scale = 1.0 - (0.05 * progress);
+    final scale = 1.0 - (0.055 * progress);
     final cornerRadius = 28.0 * progress;
 
     return GestureDetector(
       onVerticalDragUpdate: (details) {
         if (_snapCtrl.isAnimating) _snapCtrl.stop();
-        final next = _dragY + details.delta.dy;
-        setState(() {
-          _dragY = max(0.0, next);
-        });
+        final next = max(0.0, _dragY + details.delta.dy);
+        _snapCtrl.value = next;
+        setState(() => _dragY = next);
       },
       onVerticalDragEnd: (details) {
-        final vy = details.primaryVelocity ?? 0;
-        if (_dragY > 115 || vy > 520) {
+        final vy = details.primaryVelocity ?? 0.0;
+        if (_dragY > 110 || vy > 480) {
           HapticFeedback.lightImpact();
           Navigator.pop(context);
-        } else if (vy < -520 && _dragY < 10 && widget.onSwipeUp != null) {
+        } else if (vy < -480 && _dragY < 12 && widget.onSwipeUp != null) {
           HapticFeedback.selectionClick();
           widget.onSwipeUp!();
           _springBack();
         } else {
-          _springBack();
+          _springBack(vy * 0.12);
         }
       },
       onVerticalDragCancel: _springBack,

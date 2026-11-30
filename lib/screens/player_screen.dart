@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 import '../services/audio_manager.dart';
 import '../services/download_manager.dart';
@@ -24,7 +25,6 @@ class _PlayerScreenState extends State<PlayerScreen>
   final ScrollController _lyricsScroll = ScrollController();
 
   late final AnimationController _artSnapCtrl;
-  Animation<double>? _artSnapAnim;
 
   bool _showLyrics = false;
   int _lastActiveLyric = -1;
@@ -39,13 +39,9 @@ class _PlayerScreenState extends State<PlayerScreen>
   @override
   void initState() {
     super.initState();
-    _artSnapCtrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 240),
-    )..addListener(() {
-        if (_artSnapAnim != null) {
-          setState(() => _artDragDx = _artSnapAnim!.value);
-        }
+    _artSnapCtrl = AnimationController.unbounded(vsync: this)
+      ..addListener(() {
+        setState(() => _artDragDx = _artSnapCtrl.value);
       });
   }
 
@@ -56,11 +52,14 @@ class _PlayerScreenState extends State<PlayerScreen>
     super.dispose();
   }
 
-  void _springArtBack() {
-    _artSnapAnim = Tween<double>(begin: _artDragDx, end: 0.0).animate(
-      CurvedAnimation(parent: _artSnapCtrl, curve: Curves.easeOutBack),
+  void _springArtBack([double velocity = 0.0]) {
+    final sim = SpringSimulation(
+      const SpringDescription(mass: 1.0, stiffness: 360.0, damping: 28.0),
+      _artDragDx,
+      0.0,
+      velocity.clamp(-1400.0, 1400.0),
     );
-    _artSnapCtrl.forward(from: 0.0);
+    _artSnapCtrl.animateWith(sim);
     _artArmed = false;
   }
 
@@ -242,10 +241,15 @@ class _PlayerScreenState extends State<PlayerScreen>
                                     builder: (context, constraints) {
                                       final artWidth = constraints.maxWidth;
                                       final tilt = (_artDragDx / 420.0)
-                                          .clamp(-0.08, 0.08);
+                                          .clamp(-0.085, 0.085);
                                       final dragOpacity =
                                           (1.0 - (_artDragDx.abs() / 360.0))
-                                              .clamp(0.65, 1.0);
+                                              .clamp(0.62, 1.0);
+                                      final swipeProgress =
+                                          (_artDragDx.abs() / 64.0)
+                                              .clamp(0.0, 1.0);
+                                      final swipingNext = _artDragDx < -12;
+                                      final swipingPrev = _artDragDx > 12;
 
                                       return GestureDetector(
                                         onDoubleTapDown: (d) =>
@@ -261,162 +265,236 @@ class _PlayerScreenState extends State<PlayerScreen>
                                             _artSnapCtrl.stop();
                                           }
                                           final next =
-                                              (_artDragDx + d.delta.dx * 0.9)
-                                                  .clamp(-140.0, 140.0);
-                                          final nowArmed = next.abs() >= 68.0;
+                                              (_artDragDx + d.delta.dx * 0.92)
+                                                  .clamp(-160.0, 160.0);
+                                          final nowArmed = next.abs() >= 64.0;
                                           if (nowArmed && !_artArmed) {
                                             HapticFeedback.selectionClick();
                                           }
                                           _artArmed = nowArmed;
+                                          _artSnapCtrl.value = next;
                                           setState(() => _artDragDx = next);
                                         },
                                         onHorizontalDragEnd: (details) {
                                           final vx =
-                                              details.primaryVelocity ?? 0;
-                                          if ((_artDragDx <= -68 ||
-                                                  vx < -380) &&
+                                              details.primaryVelocity ?? 0.0;
+                                          if ((_artDragDx <= -64 ||
+                                                  vx < -360) &&
                                               _audio.hasNext) {
                                             HapticFeedback.mediumImpact();
                                             _audio.playNext();
-                                          } else if (_artDragDx >= 68 ||
-                                              vx > 380) {
+                                          } else if (_artDragDx >= 64 ||
+                                              vx > 360) {
                                             HapticFeedback.mediumImpact();
                                             _audio.playPrevious();
                                           }
-                                          _springArtBack();
+                                          _springArtBack(vx * 0.12);
                                         },
                                         onHorizontalDragCancel: _springArtBack,
-                                        child: Center(
-                                          child: Opacity(
-                                            opacity: dragOpacity,
-                                            child: Transform(
-                                              alignment: Alignment.center,
-                                              transform: Matrix4.identity()
-                                                ..translate(_artDragDx * 0.65)
-                                                ..rotateZ(tilt),
-                                              child: Stack(
-                                                alignment: Alignment.center,
-                                                children: [
-                                                  p.isRetro
-                                                      ? _buildRetroDeckFrame(
-                                                          track.thumbnailUrl,
-                                                          p,
-                                                        )
-                                                      : AspectRatio(
-                                                          aspectRatio: 1,
-                                                          child: Container(
-                                                            decoration:
-                                                                BoxDecoration(
-                                                              borderRadius:
-                                                                  BorderRadius
-                                                                      .circular(
-                                                                18,
-                                                              ),
-                                                              border:
-                                                                  Border.all(
-                                                                color: Colors
-                                                                    .white
-                                                                    .withValues(
-                                                                  alpha: p
-                                                                          .isVibrant
-                                                                      ? 0.25
-                                                                      : 0.1,
-                                                                ),
-                                                              ),
-                                                              boxShadow: [
-                                                                BoxShadow(
-                                                                  color: (p.isVibrant
-                                                                          ? p.dynamicSecondary
-                                                                          : Colors
-                                                                              .black)
-                                                                      .withValues(
-                                                                    alpha: 0.45,
-                                                                  ),
-                                                                  blurRadius:
-                                                                      34,
-                                                                  offset:
-                                                                      const Offset(
-                                                                    0,
-                                                                    14,
-                                                                  ),
-                                                                ),
-                                                              ],
-                                                            ),
-                                                            child: ArtworkImage(
-                                                              url: track
-                                                                  .thumbnailUrl,
-                                                              borderRadius: 18,
-                                                            ),
-                                                          ),
-                                                        ),
-                                                  AnimatedScale(
-                                                    scale:
-                                                        _heartBurst ? 1.15 : 0,
-                                                    duration: const Duration(
-                                                      milliseconds: 220,
+                                        child: Stack(
+                                          alignment: Alignment.center,
+                                          children: [
+                                            if (swipingNext && _audio.hasNext)
+                                              Align(
+                                                alignment:
+                                                    Alignment.centerRight,
+                                                child: Opacity(
+                                                  opacity: swipeProgress,
+                                                  child: Container(
+                                                    padding:
+                                                        const EdgeInsets.all(
+                                                      12,
                                                     ),
-                                                    curve: Curves.elasticOut,
-                                                    child: AnimatedOpacity(
-                                                      opacity:
-                                                          _heartBurst ? 1 : 0,
-                                                      duration: const Duration(
-                                                        milliseconds: 180,
+                                                    decoration: BoxDecoration(
+                                                      color: p.accent
+                                                          .withValues(
+                                                        alpha: 0.22,
                                                       ),
-                                                      child: Container(
-                                                        padding:
-                                                            const EdgeInsets
-                                                                .all(18),
-                                                        decoration:
-                                                            BoxDecoration(
-                                                          color: Colors.black
-                                                              .withValues(
-                                                            alpha: 0.60,
-                                                          ),
-                                                          shape:
-                                                              BoxShape.circle,
-                                                        ),
-                                                        child: Icon(
-                                                          liked
-                                                              ? Icons
-                                                                  .favorite_rounded
-                                                              : Icons
-                                                                  .favorite_border_rounded,
-                                                          color: p.accent,
-                                                          size: 52,
-                                                        ),
-                                                      ),
+                                                      shape: BoxShape.circle,
+                                                    ),
+                                                    child: Icon(
+                                                      Icons.skip_next_rounded,
+                                                      color: p.accent,
+                                                      size: 28,
                                                     ),
                                                   ),
-                                                  if (_seekFlashLabel != null)
-                                                    Container(
-                                                      padding: const EdgeInsets
-                                                          .symmetric(
-                                                        horizontal: 18,
-                                                        vertical: 10,
-                                                      ),
-                                                      decoration: BoxDecoration(
-                                                        color: Colors.black
-                                                            .withValues(
-                                                          alpha: 0.68,
-                                                        ),
-                                                        borderRadius:
-                                                            BorderRadius
-                                                                .circular(
-                                                          p.isRetro ? 0 : 999,
-                                                        ),
-                                                      ),
-                                                      child: Text(
-                                                        _seekFlashLabel!,
-                                                        style: p.heading(
-                                                          20,
-                                                          color: p.accent,
-                                                        ),
-                                                      ),
+                                                ),
+                                              ),
+                                            if (swipingPrev)
+                                              Align(
+                                                alignment: Alignment.centerLeft,
+                                                child: Opacity(
+                                                  opacity: swipeProgress,
+                                                  child: Container(
+                                                    padding:
+                                                        const EdgeInsets.all(
+                                                      12,
                                                     ),
-                                                ],
+                                                    decoration: BoxDecoration(
+                                                      color: p.accent
+                                                          .withValues(
+                                                        alpha: 0.22,
+                                                      ),
+                                                      shape: BoxShape.circle,
+                                                    ),
+                                                    child: Icon(
+                                                      Icons
+                                                          .skip_previous_rounded,
+                                                      color: p.accent,
+                                                      size: 28,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                            Center(
+                                              child: Opacity(
+                                                opacity: dragOpacity,
+                                                child: Transform(
+                                                  alignment: Alignment.center,
+                                                  transform:
+                                                      Matrix4.translationValues(
+                                                    _artDragDx * 0.72,
+                                                    0.0,
+                                                    0.0,
+                                                  )..rotateZ(tilt),
+                                                  child: Stack(
+                                                    alignment: Alignment.center,
+                                                    children: [
+                                                      p.isRetro
+                                                          ? _buildRetroDeckFrame(
+                                                              track
+                                                                  .thumbnailUrl,
+                                                              p,
+                                                            )
+                                                          : AspectRatio(
+                                                              aspectRatio: 1,
+                                                              child: Container(
+                                                                decoration:
+                                                                    BoxDecoration(
+                                                                  borderRadius:
+                                                                      BorderRadius
+                                                                          .circular(
+                                                                    18,
+                                                                  ),
+                                                                  border: Border
+                                                                      .all(
+                                                                    color: Colors
+                                                                        .white
+                                                                        .withValues(
+                                                                      alpha: p.isVibrant
+                                                                          ? 0.25
+                                                                          : 0.1,
+                                                                    ),
+                                                                  ),
+                                                                  boxShadow: [
+                                                                    BoxShadow(
+                                                                      color: (p.isVibrant
+                                                                              ? p.dynamicSecondary
+                                                                              : Colors.black)
+                                                                          .withValues(
+                                                                        alpha:
+                                                                            0.45,
+                                                                      ),
+                                                                      blurRadius:
+                                                                          34,
+                                                                      offset:
+                                                                          const Offset(
+                                                                        0,
+                                                                        14,
+                                                                      ),
+                                                                    ),
+                                                                  ],
+                                                                ),
+                                                                child:
+                                                                    ArtworkImage(
+                                                                  url: track
+                                                                      .thumbnailUrl,
+                                                                  borderRadius:
+                                                                      18,
+                                                                ),
+                                                              ),
+                                                            ),
+                                                      AnimatedScale(
+                                                        scale: _heartBurst
+                                                            ? 1.15
+                                                            : 0,
+                                                        duration:
+                                                            const Duration(
+                                                          milliseconds: 220,
+                                                        ),
+                                                        curve:
+                                                            Curves.elasticOut,
+                                                        child: AnimatedOpacity(
+                                                          opacity: _heartBurst
+                                                              ? 1
+                                                              : 0,
+                                                          duration:
+                                                              const Duration(
+                                                            milliseconds: 180,
+                                                          ),
+                                                          child: Container(
+                                                            padding:
+                                                                const EdgeInsets
+                                                                    .all(18),
+                                                            decoration:
+                                                                BoxDecoration(
+                                                              color: Colors
+                                                                  .black
+                                                                  .withValues(
+                                                                alpha: 0.60,
+                                                              ),
+                                                              shape: BoxShape
+                                                                  .circle,
+                                                            ),
+                                                            child: Icon(
+                                                              liked
+                                                                  ? Icons
+                                                                      .favorite_rounded
+                                                                  : Icons
+                                                                      .favorite_border_rounded,
+                                                              color: p.accent,
+                                                              size: 52,
+                                                            ),
+                                                          ),
+                                                        ),
+                                                      ),
+                                                      if (_seekFlashLabel !=
+                                                          null)
+                                                        Container(
+                                                          padding:
+                                                              const EdgeInsets
+                                                                  .symmetric(
+                                                            horizontal: 18,
+                                                            vertical: 10,
+                                                          ),
+                                                          decoration:
+                                                              BoxDecoration(
+                                                            color: Colors.black
+                                                                .withValues(
+                                                              alpha: 0.68,
+                                                            ),
+                                                            borderRadius:
+                                                                BorderRadius
+                                                                    .circular(
+                                                              p.isRetro
+                                                                  ? 0
+                                                                  : 999,
+                                                            ),
+                                                          ),
+                                                          child: Text(
+                                                            _seekFlashLabel!,
+                                                            style: p.heading(
+                                                              20,
+                                                              color: p.accent,
+                                                            ),
+                                                          ),
+                                                        ),
+                                                    ],
+                                                  ),
+                                                ),
                                               ),
                                             ),
-                                          ),
+                                          ],
                                         ),
                                       );
                                     },
