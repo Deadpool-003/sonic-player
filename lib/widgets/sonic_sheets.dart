@@ -9,6 +9,7 @@ import '../services/audio_manager.dart';
 import '../services/download_manager.dart';
 import '../services/library_manager.dart';
 import '../services/theme_manager.dart';
+import '../services/update_manager.dart';
 import 'artwork_image.dart';
 import 'retro_widgets.dart';
 
@@ -145,7 +146,6 @@ Future<void> showQueueSheet(BuildContext context) async {
                         children: [
                           Text('Queue', style: p.heading(20)),
                           const Spacer(),
-                          // 1-Tap Blend Queue button
                           GestureDetector(
                             onTap: () {
                               HapticFeedback.mediumImpact();
@@ -204,17 +204,12 @@ Future<void> showQueueSheet(BuildContext context) async {
                       ),
                     ),
 
-                    // Mix & Crossfade Selector Bar
                     SingleChildScrollView(
                       scrollDirection: Axis.horizontal,
                       padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
                       child: Row(
                         children: [
-                          Icon(
-                            Icons.tune_rounded,
-                            size: 15,
-                            color: p.accent,
-                          ),
+                          Icon(Icons.tune_rounded, size: 15, color: p.accent),
                           const SizedBox(width: 6),
                           Text(
                             'Mix Crossfade:',
@@ -321,8 +316,7 @@ Future<void> showQueueSheet(BuildContext context) async {
                       child: upcoming.isEmpty
                           ? Center(
                               child: Text(
-                                'Queue is empty.
-Swipe right on any song to queue it.',
+                                'Queue is empty.\nSwipe right on any song to queue it.',
                                 textAlign: TextAlign.center,
                                 style: p.body(13.5, color: p.textSecondary),
                               ),
@@ -402,7 +396,6 @@ Swipe right on any song to queue it.',
                             ),
                     ),
 
-                    // Spotify-style Bottom Shuffle & Timer Action Pills (from video_1.mp4)
                     SafeArea(
                       top: false,
                       child: Padding(
@@ -418,9 +411,7 @@ Swipe right on any song to queue it.',
                                 child: Container(
                                   height: 44,
                                   decoration: BoxDecoration(
-                                    color: audio.isShuffle
-                                        ? p.accent
-                                        : p.card,
+                                    color: audio.isShuffle ? p.accent : p.card,
                                     borderRadius: BorderRadius.circular(
                                       p.isRetro ? 0 : 12,
                                     ),
@@ -490,10 +481,9 @@ Swipe right on any song to queue it.',
                                             : 'Timer (30m)',
                                         style: p.label(
                                           12,
-                                          color:
-                                              audio.sleepTimerRemaining != null
-                                                  ? Colors.black
-                                                  : p.textPrimary,
+                                          color: audio.sleepTimerRemaining != null
+                                              ? Colors.black
+                                              : p.textPrimary,
                                         ),
                                       ),
                                     ],
@@ -1364,4 +1354,346 @@ class _MiniPlayerBarState extends State<MiniPlayerBar>
       },
     );
   }
+}
+
+Future<void> showAddToPlaylistSheet(BuildContext context, Track track) async {
+  final lib = LibraryManager.instance;
+
+  await showModalBottomSheet(
+    context: context,
+    backgroundColor: Colors.transparent,
+    builder: (ctx) {
+      return ListenableBuilder(
+        listenable: Listenable.merge([lib, ThemeManager.instance]),
+        builder: (context, _) {
+          final p = ThemeManager.instance.palette;
+          return Container(
+            padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
+            decoration: BoxDecoration(
+              color: p.surface,
+              borderRadius: BorderRadius.vertical(
+                top: Radius.circular(p.isRetro ? 0 : 24),
+              ),
+              border: p.isRetro
+                  ? Border(
+                      top: BorderSide(color: p.accent, width: 2.5),
+                      left: BorderSide(color: p.border, width: 2.5),
+                      right: BorderSide(color: p.border, width: 2.5),
+                    )
+                  : Border(
+                      top: BorderSide(
+                        color: Colors.white.withValues(alpha: 0.12),
+                      ),
+                    ),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    color: p.textSecondary.withValues(alpha: 0.35),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Text('Add to Playlist', style: p.heading(18)),
+                const SizedBox(height: 14),
+                Center(
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: p.accent,
+                      foregroundColor: Colors.black,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 22,
+                        vertical: 12,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(p.isRetro ? 0 : 24),
+                      ),
+                    ),
+                    onPressed: () async {
+                      Navigator.pop(ctx);
+                      final created = await showCreatePlaylistDialog(
+                        context,
+                        initialTrack: track,
+                      );
+                      if (created != null && context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text('Added to "${created.name}"'),
+                            duration: const Duration(seconds: 2),
+                          ),
+                        );
+                      }
+                    },
+                    icon: const Icon(Icons.add_rounded, size: 20),
+                    label: Text(
+                      'New Playlist',
+                      style: p.label(13, color: Colors.black),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Flexible(
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: lib.playlists.length,
+                    itemBuilder: (_, index) {
+                      final pl = lib.playlists[index];
+                      final alreadyIn = pl.tracks.any((t) => t.id == track.id);
+                      return ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: CrateCoverArt(
+                          tracks: pl.tracks,
+                          size: 48,
+                          borderRadius: p.thumbRadius,
+                          fallbackIcon: Icons.album_rounded,
+                          fallbackGradient: [p.accent, p.accentSecondary],
+                        ),
+                        title: Text(
+                          pl.name,
+                          style: p.body(15, weight: FontWeight.w600),
+                        ),
+                        subtitle: Text(
+                          '${pl.tracks.length} songs',
+                          style: p.body(12, color: p.textSecondary),
+                        ),
+                        trailing: Icon(
+                          alreadyIn
+                              ? Icons.check_circle_rounded
+                              : Icons.add_circle_outline_rounded,
+                          color: alreadyIn ? p.accent : p.textSecondary,
+                        ),
+                        onTap: () async {
+                          final added =
+                              await lib.addTrackToPlaylist(pl.id, track);
+                          if (ctx.mounted) Navigator.pop(ctx);
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  added
+                                      ? 'Added to "${pl.name}"'
+                                      : 'Already in "${pl.name}"',
+                                ),
+                                duration: const Duration(seconds: 2),
+                              ),
+                            );
+                          }
+                        },
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      );
+    },
+  );
+}
+
+Future<SonicPlaylist?> showCreatePlaylistDialog(
+  BuildContext context, {
+  Track? initialTrack,
+}) async {
+  final controller = TextEditingController();
+  final p = ThemeManager.instance.palette;
+
+  final name = await showDialog<String>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      backgroundColor: p.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(p.isRetro ? 0 : 18),
+        side: p.isRetro
+            ? BorderSide(color: p.accent, width: 2)
+            : BorderSide(color: Colors.white.withValues(alpha: 0.12)),
+      ),
+      title: Text('New Playlist', style: p.heading(18)),
+      content: TextField(
+        controller: controller,
+        autofocus: true,
+        style: p.body(15),
+        decoration: InputDecoration(
+          hintText: 'Night Drive, Gym, Study...',
+          hintStyle: p.body(14, color: p.textSecondary.withValues(alpha: 0.6)),
+          enabledBorder: UnderlineInputBorder(
+            borderSide: BorderSide(color: p.textSecondary.withValues(alpha: 0.3)),
+          ),
+          focusedBorder: UnderlineInputBorder(
+            borderSide: BorderSide(color: p.accent, width: 2),
+          ),
+        ),
+        onSubmitted: (v) => Navigator.pop(ctx, v),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx),
+          child: Text('Cancel', style: p.label(13, color: p.textSecondary)),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: p.accent,
+            foregroundColor: Colors.black,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(p.isRetro ? 0 : 20),
+            ),
+          ),
+          onPressed: () => Navigator.pop(ctx, controller.text),
+          child: Text('Create', style: p.label(13, color: Colors.black)),
+        ),
+      ],
+    ),
+  );
+
+  if (name == null || name.trim().isEmpty) return null;
+  return LibraryManager.instance.createPlaylist(
+    name,
+    initialTrack: initialTrack,
+  );
+}
+
+Future<void> showThemePickerSheet(BuildContext context) async {
+  final options = <({
+    SonicThemeType mode,
+    String title,
+    String sub,
+    Color swatch,
+  })>[
+    (mode: SonicThemeType.dark, title: 'Midnight Dark', sub: 'Sleek dark studio interface', swatch: const Color(0xFF1DB954)),
+    (mode: SonicThemeType.vibrant, title: 'Dynamic Vibrant', sub: 'Artwork-reactive ambient glow', swatch: const Color(0xFFE040FB)),
+    (mode: SonicThemeType.retro, title: 'Retro Hi-Fi', sub: 'CRT scanlines & cassette deck', swatch: const Color(0xFFFF9800)),
+    (mode: SonicThemeType.gaming, title: 'Cyber Gaming', sub: 'Obsidian RGB cockpit & neon accents', swatch: const Color(0xFF00FF88)),
+    (mode: SonicThemeType.oled, title: 'Midnight OLED', sub: 'True pitch-black AMOLED & ice cyan', swatch: const Color(0xFF38BDF8)),
+    (mode: SonicThemeType.sunset, title: 'Sunset Lo-Fi', sub: 'Twilight plum & golden amber', swatch: const Color(0xFFFFB74D)),
+  ];
+
+  await showModalBottomSheet(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: Colors.transparent,
+    builder: (ctx) {
+      return ListenableBuilder(
+        listenable: ThemeManager.instance,
+        builder: (_, _) {
+          final tm = ThemeManager.instance;
+          final p = tm.palette;
+          return Container(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(ctx).size.height * 0.80,
+            ),
+            padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
+            decoration: BoxDecoration(
+              color: p.surface,
+              borderRadius: BorderRadius.vertical(
+                top: Radius.circular(p.isRetro ? 0 : 24),
+              ),
+              border: p.isRetro
+                  ? Border(top: BorderSide(color: p.accent, width: 2.5))
+                  : Border(
+                      top: BorderSide(
+                        color: Colors.white.withValues(alpha: 0.12),
+                      ),
+                    ),
+            ),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 36,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: p.textSecondary.withValues(alpha: 0.35),
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Text('Appearance & Updates', style: p.heading(20)),
+                  const SizedBox(height: 10),
+                  ...options.map((opt) {
+                    final active = tm.currentType == opt.mode;
+                    return ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: Container(
+                        width: 34,
+                        height: 34,
+                        decoration: BoxDecoration(
+                          color: opt.swatch,
+                          borderRadius: BorderRadius.circular(
+                            p.isRetro ? 0 : 10,
+                          ),
+                          border: Border.all(
+                            color: active
+                                ? Colors.white
+                                : Colors.white.withValues(alpha: 0.2),
+                            width: active ? 2 : 1,
+                          ),
+                        ),
+                        child: active
+                            ? const Icon(
+                                Icons.check_rounded,
+                                color: Colors.black,
+                                size: 20,
+                              )
+                            : null,
+                      ),
+                      title: Text(
+                        opt.title,
+                        style: p.body(
+                          14.5,
+                          color: active ? p.accent : p.textPrimary,
+                          weight: FontWeight.w700,
+                        ),
+                      ),
+                      subtitle: Text(
+                        opt.sub,
+                        style: p.body(12, color: p.textSecondary),
+                      ),
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        tm.setTheme(opt.mode);
+                        Navigator.pop(ctx);
+                      },
+                    );
+                  }),
+                  const Divider(height: 20),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(
+                      Icons.system_update_rounded,
+                      color: p.accent,
+                      size: 26,
+                    ),
+                    title: Text(
+                      'Check for Updates',
+                      style: p.body(14.5, weight: FontWeight.w700),
+                    ),
+                    subtitle: Text(
+                      'Check GitHub for the latest Sonic release',
+                      style: p.body(12, color: p.textSecondary),
+                    ),
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      UpdateManager.instance.checkForUpdates(
+                        context,
+                        manual: true,
+                      );
+                    },
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      );
+    },
+  );
 }

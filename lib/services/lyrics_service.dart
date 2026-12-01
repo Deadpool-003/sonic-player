@@ -89,7 +89,7 @@ class LyricsService {
     }
 
     if (lines.isEmpty && title.isNotEmpty) {
-      final queries = >[
+      final queries = <Map<String, String>>[
         if (artist.isNotEmpty) {'track_name': title, 'artist_name': artist},
         {'q': artist.isNotEmpty ? '$title $artist' : title},
         {'q': title},

@@ -1464,6 +1464,11 @@ class AudioManager extends ChangeNotifier {
     });
   }
 
+  List<Track> get upcomingTracks {
+    if (currentIndex < 0 || currentIndex + 1 >= queue.length) return const [];
+    return List<Track>.unmodifiable(queue.sublist(currentIndex + 1));
+  }
+
   void nudgeLyricsOffset(int deltaMs) {
     lyricsOffsetMs = (lyricsOffsetMs + deltaMs).clamp(-15000, 15000);
     notifyListeners();

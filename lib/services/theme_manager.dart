@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-enum SonicThemeType { dark, vibrant, retro }
+enum SonicThemeType { dark, vibrant, retro, gaming, oled, sunset }
 
 class SonicThemePalette {
   final SonicThemeType type;
@@ -225,6 +225,66 @@ class ThemeManager extends ChangeNotifier {
           border: Color(0xFF27272A),
           dynamicSurface: Color(0xFF141416),
           dynamicSecondary: Color(0xFF0A0A0C),
+          dynamicAccent: Color(0xFFFFFFFF),
+          cardRadius: 14,
+          thumbRadius: 10,
+          borderWidth: 1.0,
+        );
+      case SonicThemeType.gaming:
+        return const SonicThemePalette(
+          type: SonicThemeType.dark,
+          name: 'Cyber Gaming',
+          tagline: 'Pure OLED pitch-black & crisp monochrome studio UI',
+          background: const Color(0xFF06080D),
+          surface: const Color(0xFF0E131F),
+          card: const Color(0xFF141B2D),
+          accent: const Color(0xFF00FF88),
+          accentSecondary: const Color(0xFFFF2A85),
+          textPrimary: const Color(0xFFF4F8FF),
+          textSecondary: const Color(0xFF8EA2C8),
+          border: const Color(0xFF00FF88),
+          dynamicSurface: const Color(0xFF0D2822),
+          dynamicSecondary: const Color(0xFF280D24),
+          dynamicAccent: Color(0xFFFFFFFF),
+          cardRadius: 14,
+          thumbRadius: 10,
+          borderWidth: 1.0,
+        );
+      case SonicThemeType.oled:
+        return const SonicThemePalette(
+          type: SonicThemeType.dark,
+          name: 'Midnight OLED',
+          tagline: 'Pure OLED pitch-black & crisp monochrome studio UI',
+          background: const Color(0xFF000000),
+          surface: const Color(0xFF0B0D10),
+          card: const Color(0xFF12161C),
+          accent: const Color(0xFF38BDF8),
+          accentSecondary: const Color(0xFF818CF8),
+          textPrimary: const Color(0xFFFFFFFF),
+          textSecondary: const Color(0xFF8B98A9),
+          border: const Color(0xFF1E293B),
+          dynamicSurface: const Color(0xFF0A1929),
+          dynamicSecondary: const Color(0xFF11132B),
+          dynamicAccent: Color(0xFFFFFFFF),
+          cardRadius: 14,
+          thumbRadius: 10,
+          borderWidth: 1.0,
+        );
+      case SonicThemeType.sunset:
+        return const SonicThemePalette(
+          type: SonicThemeType.dark,
+          name: 'Sunset Lo-Fi',
+          tagline: 'Pure OLED pitch-black & crisp monochrome studio UI',
+          background: const Color(0xFF120B18),
+          surface: const Color(0xFF1D1326),
+          card: const Color(0xFF271934),
+          accent: const Color(0xFFFFB74D),
+          accentSecondary: const Color(0xFFFF6B8B),
+          textPrimary: const Color(0xFFFFF8F2),
+          textSecondary: const Color(0xFFC4A9CE),
+          border: const Color(0xFF3E2852),
+          dynamicSurface: const Color(0xFF351932),
+          dynamicSecondary: const Color(0xFF3A2218),
           dynamicAccent: Color(0xFFFFFFFF),
           cardRadius: 14,
           thumbRadius: 10,
