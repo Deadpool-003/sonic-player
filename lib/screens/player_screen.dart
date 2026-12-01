@@ -28,6 +28,7 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   bool _showLyrics = false;
   int _lastActiveLyric = -1;
+  final GlobalKey _activeLyricKey = GlobalKey();
   double? _draggingMs;
   double _artDragDx = 0.0;
   bool _artArmed = false;
@@ -501,7 +502,70 @@ class _PlayerScreenState extends State<PlayerScreen>
                                   ),
                           ),
 
-                          const SizedBox(height: 18),
+                          const SizedBox(height: 10),
+
+                          // Live single-line synced lyric preview (tap to expand full lyrics)
+                          if (!_showLyrics && _audio.currentLyrics.isNotEmpty)
+                            StreamBuilder<Duration>(
+                              stream: _audio.player.positionStream,
+                              builder: (context, snap) {
+                                final pos = snap.data ?? Duration.zero;
+                                final idx = _findActiveLyricIndex(pos);
+                                final lineText = idx >= 0
+                                    ? _audio.currentLyrics[idx].text
+                                    : _audio.currentLyrics.first.text;
+                                return GestureDetector(
+                                  onTap: () {
+                                    HapticFeedback.selectionClick();
+                                    setState(() {
+                                      _showLyrics = true;
+                                      _lastActiveLyric = -1;
+                                    });
+                                  },
+                                  child: Container(
+                                    width: double.infinity,
+                                    margin: const EdgeInsets.only(bottom: 10),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 14,
+                                      vertical: 8,
+                                    ),
+                                    decoration: p.box(
+                                      color: p.surface.withValues(alpha: 0.72),
+                                      radius: p.isRetro ? 0 : 12,
+                                      glass: true,
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Icon(
+                                          Icons.lyrics_rounded,
+                                          size: 15,
+                                          color: p.accent,
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: AnimatedSwitcher(
+                                            duration: const Duration(
+                                              milliseconds: 220,
+                                            ),
+                                            child: Text(
+                                              lineText,
+                                              key: ValueKey(lineText),
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: p.body(
+                                                13,
+                                                color: p.textPrimary,
+                                                weight: FontWeight.w700,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
 
                           Row(
                             children: [
@@ -1067,20 +1131,19 @@ class _PlayerScreenState extends State<PlayerScreen>
               final pos = snap.data ?? Duration.zero;
               final activeIdx = _findActiveLyricIndex(pos);
 
-              if (activeIdx != -1 &&
-                  activeIdx != _lastActiveLyric &&
-                  _lyricsScroll.hasClients) {
+              if (activeIdx != -1 && activeIdx != _lastActiveLyric) {
                 _lastActiveLyric = activeIdx;
-                final maxExt = _lyricsScroll.position.maxScrollExtent;
-                final ratio = _audio.currentLyrics.length > 1
-                    ? activeIdx / (_audio.currentLyrics.length - 1)
-                    : 0.0;
-                final target = (ratio * maxExt).clamp(0.0, maxExt);
-                _lyricsScroll.animateTo(
-                  target,
-                  duration: const Duration(milliseconds: 300),
-                  curve: Curves.easeOut,
-                );
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  final ctx = _activeLyricKey.currentContext;
+                  if (ctx != null) {
+                    Scrollable.ensureVisible(
+                      ctx,
+                      alignment: 0.42,
+                      duration: const Duration(milliseconds: 280),
+                      curve: Curves.easeOutCubic,
+                    );
+                  }
+                });
               }
 
               return ListView.builder(
@@ -1092,6 +1155,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                   final isActive = index == activeIdx;
 
                   return GestureDetector(
+                    key: isActive ? _activeLyricKey : null,
                     onTap: () {
                       final seekMs =
                           (line.timestamp.inMilliseconds - _audio.lyricsOffsetMs)

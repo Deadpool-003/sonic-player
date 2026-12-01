@@ -7,6 +7,7 @@ import '../services/follow_manager.dart';
 import '../services/podcast_manager.dart';
 import '../services/library_manager.dart';
 import '../services/theme_manager.dart';
+import '../services/update_manager.dart';
 import '../widgets/artwork_image.dart';
 import '../widgets/retro_widgets.dart';
 import '../widgets/sonic_sheets.dart';
@@ -537,6 +538,58 @@ class _HomeScreenState extends State<HomeScreen> {
               ],
 
               // Podcasts You Follow + Latest Episodes on Home
+              ValueListenableBuilder<AppUpdateInfo?>(
+                valueListenable: UpdateManager.instance.availableUpdate,
+                builder: (context, updateInfo, _) {
+                  if (updateInfo == null) return const SizedBox.shrink();
+                  return GestureDetector(
+                    onTap: () =>
+                        UpdateManager.instance.showUpdateDialog(context, updateInfo),
+                    child: Container(
+                      margin: const EdgeInsets.fromLTRB(20, 14, 20, 4),
+                      padding: const EdgeInsets.all(14),
+                      decoration: p.box(
+                        color: p.accent.withValues(alpha: 0.16),
+                        radius: 16,
+                        highlightBorder: true,
+                        glass: true,
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.system_update_rounded,
+                            color: p.accent,
+                            size: 26,
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Sonic v${updateInfo.latestVersion} Available',
+                                  style: p.heading(15, color: p.accent),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  'Tap to download & install the latest update',
+                                  style: p.body(12, color: p.textPrimary),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Icon(
+                            Icons.arrow_forward_ios_rounded,
+                            size: 16,
+                            color: p.accent,
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+
               if (followedPodcasts.isNotEmpty) ...[
                 Padding(
                   padding: const EdgeInsets.fromLTRB(20, 22, 12, 10),

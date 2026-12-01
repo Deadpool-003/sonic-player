@@ -82,7 +82,7 @@ class SonicAudioHandler extends BaseAudioHandler with SeekHandler {
           MediaAction.seek,
           MediaAction.seekForward,
           MediaAction.seekBackward,
-        },
+         MediaAction.skipToNext, MediaAction.skipToPrevious, MediaAction.playPause, },
         androidCompactActionIndices: const [0, 1, 2],
         processingState: const {
           ProcessingState.idle: AudioProcessingState.idle,
@@ -134,6 +134,47 @@ class SonicAudioHandler extends BaseAudioHandler with SeekHandler {
   Future<void> skipToPrevious() => _manager.isPodcastMode
       ? _manager.seekRelative(const Duration(seconds: -15))
       : _manager.playPrevious();
+
+  Timer? _headphoneTapTimer;
+  int _headphoneTapCount = 0;
+
+  @override
+  Future<void> click([MediaButton button = MediaButton.media]) async {
+    if (button == MediaButton.next) {
+      await skipToNext();
+      return;
+    }
+    if (button == MediaButton.previous) {
+      await skipToPrevious();
+      return;
+    }
+
+    _headphoneTapCount++;
+    _headphoneTapTimer?.cancel();
+
+    if (_headphoneTapCount >= 3) {
+      _headphoneTapCount = 0;
+      await skipToPrevious();
+      return;
+    }
+
+    _headphoneTapTimer = Timer(const Duration(milliseconds: 480), () async {
+      final taps = _headphoneTapCount;
+      _headphoneTapCount = 0;
+      if (taps == 1) {
+        if (AudioManager.instance.player.playing) {
+          await pause();
+        } else {
+          await play();
+        }
+      } else if (taps == 2) {
+        await skipToNext();
+      } else if (taps >= 3) {
+        await skipToPrevious();
+      }
+    });
+  }
+
 }
 
 class AudioManager extends ChangeNotifier {
@@ -144,6 +185,40 @@ class AudioManager extends ChangeNotifier {
 
   AudioManager._internal() {
     _djService = SonicDjService(musicService);
+    player.positionStream.listen((pos) {
+      if (player.playing && lastError != null) {
+        _errorGraceTimer?.cancel();
+        lastError = null;
+        notifyListeners();
+      }
+      if (!isPodcastMode &&
+          crossfadeSeconds > 0 &&
+          hasNext &&
+          !_isCrossfading &&
+          player.playing) {
+        final total = player.duration;
+        if (total != null && total.inSeconds > crossfadeSeconds + 6) {
+          final remMs = (total - pos).inMilliseconds;
+          final fadeWindowMs = crossfadeSeconds * 1000;
+          if (remMs > 0 && remMs <= fadeWindowMs) {
+            final ratio = (remMs / fadeWindowMs).clamp(0.15, 1.0);
+            player.setVolume(ratio);
+            if (remMs <= 450) {
+              _isCrossfading = true;
+              playNext();
+              Future.delayed(const Duration(milliseconds: 250), () async {
+                for (int step = 1; step <= 6; step++) {
+                  await Future.delayed(const Duration(milliseconds: 160));
+                  await player.setVolume((0.25 + 0.125 * step).clamp(0.0, 1.0));
+                }
+                _isCrossfading = false;
+              });
+            }
+          }
+        }
+      }
+    });
+
     player.processingStateStream.listen((state) {
       if (state == ProcessingState.completed) {
         _handlePlaybackCompleted();
@@ -225,6 +300,18 @@ class AudioManager extends ChangeNotifier {
   Track? currentTrack;
   List<LyricLine> currentLyrics = [];
   int lyricsOffsetMs = 0;
+
+  // Song Mixing & Blending state
+  int crossfadeSeconds = 0; // 0 (Off), 3, 5, 8, 12
+  String blendStyle = 'Smooth Fade';
+  bool _isCrossfading = false;
+
+  // Silent error grace timer so transient hiccups never pop up on screen
+  Timer? _errorGraceTimer;
+
+  // Adaptive DJ / Vibe Radio affinity weights
+  final Map<String, double> _artistAffinity = {};
+  DateTime? _trackStartedAt;
   bool isLoadingTrack = false;
   bool isLoadingLyrics = false;
   String? lastError;
@@ -819,7 +906,7 @@ class AudioManager extends ChangeNotifier {
       }
     } catch (e) {
       if (requestId == _loadRequestId) {
-        lastError = e.toString();
+        _setSilentOrDelayedError(e.toString());
       }
     } finally {
       if (requestId == _loadRequestId) {
@@ -1179,6 +1266,17 @@ class AudioManager extends ChangeNotifier {
     }
 
     currentTrack = track;
+    if (_trackStartedAt != null && currentTrack != null) {
+      final elapsed = DateTime.now().difference(_trackStartedAt!).inSeconds;
+      if (elapsed >= 3 && elapsed < 20) {
+        _recordTrackOutcome(currentTrack, skippedEarly: true);
+      } else if (elapsed >= 45) {
+        _recordTrackOutcome(currentTrack, skippedEarly: false);
+      }
+    }
+    _trackStartedAt = DateTime.now();
+    _errorGraceTimer?.cancel();
+    lastError = null;
     currentLyrics = [];
     lyricsOffsetMs = 0;
     isLoadingTrack = true;
@@ -1243,7 +1341,7 @@ class AudioManager extends ChangeNotifier {
       }
     } catch (e) {
       if (requestId == _loadRequestId) {
-        lastError = e.toString();
+        _setSilentOrDelayedError(e.toString());
       }
     } finally {
       if (requestId == _loadRequestId) {
@@ -1293,6 +1391,77 @@ class AudioManager extends ChangeNotifier {
     if (!hasPrevious) return;
     currentIndex--;
     await playTrack(queue[currentIndex], keepDjState: isDjMode);
+  }
+
+  void setCrossfadeSeconds(int seconds) {
+    crossfadeSeconds = seconds.clamp(0, 12);
+    notifyListeners();
+  }
+
+  void setBlendStyle(String style) {
+    blendStyle = style;
+    notifyListeners();
+  }
+
+  /// Interleaves upcoming tracks so consecutive songs blend smoothly by artist & energy
+  void blendQueue() {
+    if (currentIndex < 0 || queue.length - currentIndex <= 2) return;
+    final upcoming = queue.sublist(currentIndex + 1);
+    final byArtist = <String, List<Track>>{};
+    for (final t in upcoming) {
+      final key = t.artist.toLowerCase().trim();
+      byArtist.putIfAbsent(key, () => []).add(t);
+    }
+
+    final blended = <Track>[];
+    String lastArtist = currentTrack?.artist.toLowerCase().trim() ?? '';
+    while (byArtist.isNotEmpty) {
+      final candidates = byArtist.keys.toList()
+        ..sort((a, b) {
+          final affB = _artistAffinity[b] ?? 0.0;
+          final affA = _artistAffinity[a] ?? 0.0;
+          return affB.compareTo(affA);
+        });
+      final pickKey = candidates.firstWhere(
+        (k) => k != lastArtist,
+        orElse: () => candidates.first,
+      );
+      final bucket = byArtist[pickKey]!;
+      blended.add(bucket.removeAt(0));
+      lastArtist = pickKey;
+      if (bucket.isEmpty) byArtist.remove(pickKey);
+    }
+
+    queue.replaceRange(currentIndex + 1, queue.length, blended);
+    _prebufferUpcoming();
+    notifyListeners();
+  }
+
+  void _recordTrackOutcome(Track? track, {required bool skippedEarly}) {
+    if (track == null) return;
+    final key = track.artist.toLowerCase().trim();
+    if (key.isEmpty) return;
+    final current = _artistAffinity[key] ?? 0.0;
+    _artistAffinity[key] =
+        (current + (skippedEarly ? -1.5 : 1.2)).clamp(-5.0, 10.0);
+  }
+
+  void _setSilentOrDelayedError(String? message) {
+    _errorGraceTimer?.cancel();
+    if (message == null) {
+      if (lastError != null) {
+        lastError = null;
+        notifyListeners();
+      }
+      return;
+    }
+    // Only show an error if playback does not self-recover within 3.2 seconds
+    _errorGraceTimer = Timer(const Duration(milliseconds: 3200), () {
+      if (!player.playing && !isLoadingTrack) {
+        lastError = message;
+        notifyListeners();
+      }
+    });
   }
 
   void nudgeLyricsOffset(int deltaMs) {

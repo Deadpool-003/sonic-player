@@ -27,25 +27,62 @@ class UpdateManager {
   static final UpdateManager instance = UpdateManager._internal();
   UpdateManager._internal();
 
-  // TODO: Set your public GitHub username & repository name here
   static const String githubOwner = 'Deadpool-003';
   static const String githubRepo = 'sonic-player';
 
   static const MethodChannel _channel =
       MethodChannel('com.sonic.musicplayer/updater');
 
-  bool _checkedThisSession = false;
+  final ValueNotifier<AppUpdateInfo?> availableUpdate = ValueNotifier(null);
+  final ValueNotifier<bool> isChecking = ValueNotifier(false);
 
-  /// Checks GitHub Releases once per app launch and pops up the update dialog if newer
-  Future<void> checkOnStartup(BuildContext context) async {
-    if (_checkedThisSession || !Platform.isAndroid) return;
-    if (githubOwner == 'Deadpool-003') return;
-    _checkedThisSession = true;
+  DateTime? _lastCheckTime;
+  String? _promptedVersionThisSession;
 
-    await Future.delayed(const Duration(seconds: 2));
-    final info = await fetchAvailableUpdate();
-    if (info != null && context.mounted) {
-      await showUpdateDialog(context, info);
+  /// Checks GitHub Releases on launch & resume; pops up dialog automatically when newer
+  Future<void> checkForUpdates(
+    BuildContext context, {
+    bool manual = false,
+  }) async {
+    if (!Platform.isAndroid || isChecking.value) return;
+    if (!manual &&
+        _lastCheckTime != null &&
+        DateTime.now().difference(_lastCheckTime!).inMinutes < 10) {
+      return;
+    }
+
+    isChecking.value = true;
+    _lastCheckTime = DateTime.now();
+
+    try {
+      if (!manual) {
+        await Future.delayed(const Duration(milliseconds: 1200));
+      }
+
+      final info = await fetchAvailableUpdate();
+      availableUpdate.value = info;
+
+      if (!context.mounted) return;
+
+      if (info != null) {
+        if (manual || _promptedVersionThisSession != info.latestVersion) {
+          _promptedVersionThisSession = info.latestVersion;
+          await showUpdateDialog(context, info);
+        }
+      } else if (manual) {
+        final pkg = await PackageInfo.fromPlatform();
+        if (!context.mounted) return;
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text('Sonic v${pkg.version} is up to date!'),
+              duration: const Duration(seconds: 2),
+            ),
+          );
+      }
+    } finally {
+      isChecking.value = false;
     }
   }
 
@@ -54,49 +91,64 @@ class UpdateManager {
       final pkg = await PackageInfo.fromPlatform();
       final current = pkg.version;
 
+      // Query /releases list (avoids GitHub /releases/latest 60s CDN cache & catches all tags)
       final uri = Uri.parse(
-        'https://api.github.com/repos/$githubOwner/$githubRepo/releases/latest',
+        'https://api.github.com/repos/$githubOwner/$githubRepo/releases?per_page=10',
       );
       final res = await http.get(
         uri,
         headers: const {
           'Accept': 'application/vnd.github+json',
-          'User-Agent': 'SonicPlayer-Updater',
+          'User-Agent': 'SonicPlayer-Updater-3.0',
+          'Cache-Control': 'no-cache',
         },
-      ).timeout(const Duration(seconds: 8));
+      ).timeout(const Duration(seconds: 10));
 
       if (res.statusCode != 200) return null;
-      final data = jsonDecode(res.body);
-      if (data is! Map) return null;
+      final decoded = jsonDecode(res.body);
+      if (decoded is! List) return null;
 
-      final tag = (data['tag_name'] as String? ?? '').trim();
-      final latest = tag.replaceFirst(RegExp(r'^[vV]'), '');
-      if (!_isNewer(latest, current)) return null;
+      AppUpdateInfo? bestCandidate;
 
-      final assets = (data['assets'] as List?) ?? [];
-      String? apkUrl;
-      int apkSize = 0;
-      for (final a in assets) {
-        if (a is! Map) continue;
-        final name = (a['name'] as String? ?? '').toLowerCase();
-        if (name.endsWith('.apk')) {
-          apkUrl = a['browser_download_url'] as String?;
-          apkSize = (a['size'] as int?) ?? 0;
-          break;
+      for (final rel in decoded) {
+        if (rel is! Map) continue;
+        if (rel['draft'] == true) continue;
+
+        final tag = (rel['tag_name'] as String? ?? '').trim();
+        final latest = tag.replaceFirst(RegExp(r'^[vV\.]+'), '');
+        if (latest.isEmpty || !_isNewer(latest, current)) continue;
+
+        final assets = (rel['assets'] as List?) ?? [];
+        String? apkUrl;
+        int apkSize = 0;
+        for (final a in assets) {
+          if (a is! Map) continue;
+          final name = (a['name'] as String? ?? '').toLowerCase();
+          if (name.endsWith('.apk')) {
+            apkUrl = a['browser_download_url'] as String?;
+            apkSize = (a['size'] as int?) ?? 0;
+            break;
+          }
+        }
+        if (apkUrl == null || apkUrl.isEmpty) continue;
+
+        if (bestCandidate == null ||
+            _isNewer(latest, bestCandidate.latestVersion)) {
+          final notes =
+              (rel['body'] as String? ?? 'New features and improvements.')
+                  .trim();
+          bestCandidate = AppUpdateInfo(
+            currentVersion: current,
+            latestVersion: latest,
+            releaseNotes:
+                notes.isEmpty ? 'New features and improvements.' : notes,
+            apkDownloadUrl: apkUrl,
+            totalBytes: apkSize,
+          );
         }
       }
-      if (apkUrl == null || apkUrl.isEmpty) return null;
 
-      final notes = (data['body'] as String? ?? 'Bug fixes and improvements.')
-          .trim();
-
-      return AppUpdateInfo(
-        currentVersion: current,
-        latestVersion: latest,
-        releaseNotes: notes.isEmpty ? 'Bug fixes and improvements.' : notes,
-        apkDownloadUrl: apkUrl,
-        totalBytes: apkSize,
-      );
+      return bestCandidate;
     } catch (_) {
       return null;
     }
@@ -107,13 +159,13 @@ class UpdateManager {
         .split('+')
         .first
         .split('.')
-        .map((e) => int.tryParse(e) ?? 0)
+        .map((e) => int.tryParse(e.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0)
         .toList();
     final lParts = local
         .split('+')
         .first
         .split('.')
-        .map((e) => int.tryParse(e) ?? 0)
+        .map((e) => int.tryParse(e.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0)
         .toList();
     final maxLen = rParts.length > lParts.length ? rParts.length : lParts.length;
     for (int i = 0; i < maxLen; i++) {
@@ -182,7 +234,9 @@ class _SonicUpdateDialogState extends State<_SonicUpdateDialog> {
         return;
       }
 
-      setState(() => _status = 'Downloading Sonic v${widget.info.latestVersion}...');
+      setState(
+        () => _status = 'Downloading Sonic v${widget.info.latestVersion}...',
+      );
 
       final client = http.Client();
       try {
@@ -194,7 +248,8 @@ class _SonicUpdateDialogState extends State<_SonicUpdateDialog> {
 
         final total = streamed.contentLength ?? widget.info.totalBytes;
         final dir = await getTemporaryDirectory();
-        final file = File('${dir.path}/sonic_update_${widget.info.latestVersion}.apk');
+        final file =
+            File('${dir.path}/sonic_update_${widget.info.latestVersion}.apk');
         final sink = file.openWrite();
 
         int received = 0;

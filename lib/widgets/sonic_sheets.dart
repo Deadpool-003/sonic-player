@@ -100,19 +100,19 @@ Future<void> showQueueSheet(BuildContext context) async {
       return DraggableScrollableSheet(
         initialChildSize: 0.72,
         minChildSize: 0.45,
-        maxChildSize: 0.92,
+        maxChildSize: 0.94,
         expand: false,
-        builder: (context, _) {
+        builder: (_, scrollCtrl) {
           return ListenableBuilder(
             listenable: Listenable.merge([
               AudioManager.instance,
               ThemeManager.instance,
             ]),
-            builder: (context, _) {
+            builder: (_, _) {
               final audio = AudioManager.instance;
               final p = ThemeManager.instance.palette;
               final current = audio.currentTrack;
-              final upcoming = audio.upcomingQueue;
+              final upcoming = audio.upcomingTracks;
 
               return Container(
                 decoration: BoxDecoration(
@@ -121,11 +121,7 @@ Future<void> showQueueSheet(BuildContext context) async {
                     top: Radius.circular(p.isRetro ? 0 : 24),
                   ),
                   border: p.isRetro
-                      ? Border(
-                          top: BorderSide(color: p.accent, width: 2.5),
-                          left: BorderSide(color: p.border, width: 2.5),
-                          right: BorderSide(color: p.border, width: 2.5),
-                        )
+                      ? Border(top: BorderSide(color: p.accent, width: 2.5))
                       : Border(
                           top: BorderSide(
                             color: Colors.white.withValues(alpha: 0.12),
@@ -140,608 +136,379 @@ Future<void> showQueueSheet(BuildContext context) async {
                       height: 4,
                       decoration: BoxDecoration(
                         color: p.textSecondary.withValues(alpha: 0.35),
-                        borderRadius: BorderRadius.circular(p.isRetro ? 0 : 2),
+                        borderRadius: BorderRadius.circular(2),
                       ),
                     ),
                     Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 14, 14, 10),
+                      padding: const EdgeInsets.fromLTRB(20, 12, 16, 6),
                       child: Row(
                         children: [
-                          Text('Up Next', style: p.heading(20)),
+                          Text('Queue', style: p.heading(20)),
                           const Spacer(),
-                          if (upcoming.isNotEmpty)
+                          // 1-Tap Blend Queue button
+                          GestureDetector(
+                            onTap: () {
+                              HapticFeedback.mediumImpact();
+                              audio.blendQueue();
+                              ScaffoldMessenger.of(context)
+                                ..hideCurrentSnackBar()
+                                ..showSnackBar(
+                                  const SnackBar(
+                                    content: Text('Queue blended for smooth transitions'),
+                                    duration: Duration(seconds: 1),
+                                  ),
+                                );
+                            },
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 11,
+                                vertical: 6,
+                              ),
+                              decoration: BoxDecoration(
+                                color: p.accent.withValues(alpha: 0.18),
+                                borderRadius: BorderRadius.circular(
+                                  p.isRetro ? 0 : 999,
+                                ),
+                                border: Border.all(
+                                  color: p.accent.withValues(alpha: 0.55),
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.blender_rounded,
+                                    size: 14,
+                                    color: p.accent,
+                                  ),
+                                  const SizedBox(width: 5),
+                                  Text(
+                                    'Blend',
+                                    style: p.label(11, color: p.accent),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          if (upcoming.isNotEmpty) ...[
+                            const SizedBox(width: 6),
                             TextButton(
                               onPressed: audio.clearUpcoming,
                               child: Text(
                                 'Clear',
-                                style: p.label(12.5, color: p.textSecondary),
+                                style: p.label(11.5, color: p.textSecondary),
                               ),
                             ),
+                          ],
                         ],
                       ),
                     ),
-                    if (audio.isDjMode)
-                      Container(
-                        margin: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 10,
-                        ),
-                        decoration: p.box(
-                          color: p.card,
-                          highlightBorder: true,
-                          glass: !p.isRetro,
-                        ),
-                        child: Row(
-                          children: [
-                            Icon(
-                              Icons.auto_awesome_rounded,
-                              color: p.accent,
-                              size: 20,
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    audio.djVibeTitle ?? 'Sonic DJ',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: p.label(13, color: p.accent),
-                                  ),
-                                  if (audio.djVibeSubtitle != null)
-                                    Text(
-                                      audio.djVibeSubtitle!,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: p.body(11.5, color: p.textSecondary),
-                                    ),
-                                ],
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            FilledButton(
-                              style: FilledButton.styleFrom(
-                                backgroundColor: p.accent,
-                                foregroundColor: Colors.black,
-                                visualDensity: VisualDensity.compact,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(
-                                    p.isRetro ? 0 : 18,
-                                  ),
-                                ),
-                              ),
-                              onPressed: audio.isLoadingDj
-                                  ? null
-                                  : audio.switchDjVibe,
-                              child: audio.isLoadingDj
-                                  ? const SizedBox(
-                                      width: 14,
-                                      height: 14,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                        color: Colors.black,
-                                      ),
-                                    )
-                                  : Text(
-                                      'Switch Vibe',
-                                      style: p.label(11.5, color: Colors.black),
-                                    ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    if (current != null)
-                      Container(
-                        margin: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-                        padding: const EdgeInsets.all(10),
-                        decoration: p.box(
-                          color: p.background,
-                          radius: p.isRetro ? 0 : 12,
-                          glass: !p.isRetro,
-                        ),
-                        child: Row(
-                          children: [
-                            ArtworkImage(
-                              url: current.thumbnailUrl,
-                              width: 44,
-                              height: 44,
-                              borderRadius: p.thumbRadius,
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    'NOW PLAYING',
-                                    style: p.label(10, color: p.accent),
-                                  ),
-                                  Text(
-                                    current.title,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: p.body(14, weight: FontWeight.w700),
-                                  ),
-                                  Text(
-                                    current.artist,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: p.body(12, color: p.textSecondary),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(18, 0, 14, 6),
+
+                    // Mix & Crossfade Selector Bar
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
                       child: Row(
                         children: [
                           Icon(
-                            Icons.all_inclusive_rounded,
-                            color: audio.autoRadioEnabled
-                                ? p.accent
-                                : p.textSecondary,
-                            size: 18,
+                            Icons.tune_rounded,
+                            size: 15,
+                            color: p.accent,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            'Mix Crossfade:',
+                            style: p.label(11, color: p.textSecondary),
                           ),
                           const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              'Auto-Radio (keep similar songs playing)',
-                              style: p.body(12.5, color: p.textSecondary),
+                          for (final sec in const [0, 3, 5, 8, 12])
+                            Padding(
+                              padding: const EdgeInsets.only(right: 6),
+                              child: GestureDetector(
+                                onTap: () {
+                                  HapticFeedback.selectionClick();
+                                  audio.setCrossfadeSeconds(sec);
+                                },
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: audio.crossfadeSeconds == sec
+                                        ? p.accent
+                                        : p.card,
+                                    borderRadius: BorderRadius.circular(
+                                      p.isRetro ? 0 : 999,
+                                    ),
+                                  ),
+                                  child: Text(
+                                    sec == 0 ? 'Off' : '${sec}s',
+                                    style: p.label(
+                                      10.5,
+                                      color: audio.crossfadeSeconds == sec
+                                          ? Colors.black
+                                          : p.textPrimary,
+                                    ),
+                                  ),
+                                ),
+                              ),
                             ),
+                        ],
+                      ),
+                    ),
+
+                    if (current != null) ...[
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 2, 20, 6),
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            'NOW PLAYING',
+                            style: p.label(10, color: p.accent),
                           ),
-                          Switch(
-                            value: audio.autoRadioEnabled,
-                            activeThumbColor: p.accent,
-                            onChanged: (_) => audio.toggleAutoRadio(),
+                        ),
+                      ),
+                      ListTile(
+                        leading: ArtworkImage(
+                          url: current.thumbnailUrl,
+                          width: 46,
+                          height: 46,
+                          borderRadius: p.thumbRadius,
+                        ),
+                        title: Text(
+                          current.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: p.body(
+                            14,
+                            color: p.accent,
+                            weight: FontWeight.w700,
+                          ),
+                        ),
+                        subtitle: Text(
+                          current.artist,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: p.body(12, color: p.textSecondary),
+                        ),
+                        trailing: Icon(
+                          Icons.graphic_eq_rounded,
+                          color: p.accent,
+                        ),
+                      ),
+                      const Divider(height: 16),
+                    ],
+
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 4, 20, 6),
+                      child: Row(
+                        children: [
+                          Text(
+                            'NEXT IN QUEUE (${upcoming.length})',
+                            style: p.label(10, color: p.textSecondary),
+                          ),
+                          const Spacer(),
+                          Text(
+                            'Swipe → Top • ← Remove',
+                            style: p.body(10.5, color: p.textSecondary),
                           ),
                         ],
                       ),
                     ),
-                    Divider(
-                      height: 1,
-                      color: p.isRetro
-                          ? p.border.withValues(alpha: 0.5)
-                          : Colors.white.withValues(alpha: 0.08),
-                    ),
+
                     Expanded(
                       child: upcoming.isEmpty
                           ? Center(
-                              child: Padding(
-                                padding: const EdgeInsets.all(24),
-                                child: Text(
-                                  audio.autoRadioEnabled
-                                      ? 'Related tracks will auto-queue as this song wraps up.'
-                                      : 'Queue is empty. Tap the menu on any song to queue it next.',
-                                  textAlign: TextAlign.center,
-                                  style: p.body(13.5, color: p.textSecondary),
-                                ),
+                              child: Text(
+                                'Queue is empty.
+Swipe right on any song to queue it.',
+                                textAlign: TextAlign.center,
+                                style: p.body(13.5, color: p.textSecondary),
                               ),
                             )
                           : ReorderableListView.builder(
-                              padding: const EdgeInsets.symmetric(vertical: 8),
+                              scrollController: scrollCtrl,
                               buildDefaultDragHandles: false,
                               itemCount: upcoming.length,
                               onReorder: audio.reorderUpcoming,
-                              proxyDecorator: (child, index, animation) {
-                                return Material(
-                                  color: p.surface,
-                                  elevation: 6,
-                                  child: child,
+                              itemBuilder: (_, idx) {
+                                final t = upcoming[idx];
+                                return SonicSwipeTrackRow(
+                                  key: ValueKey('q_${t.id}_$idx'),
+                                  rightLabel: 'Play Next',
+                                  rightIcon: Icons.playlist_add_rounded,
+                                  leftLabel: 'Remove',
+                                  onRightSwipe: () {
+                                    if (idx > 0) {
+                                      audio.reorderUpcoming(idx, 0);
+                                    }
+                                    ScaffoldMessenger.of(context)
+                                      ..hideCurrentSnackBar()
+                                      ..showSnackBar(
+                                        SnackBar(
+                                          content: Text(
+                                            'Moved "${t.title}" to Play Next',
+                                          ),
+                                          duration: const Duration(seconds: 1),
+                                        ),
+                                      );
+                                  },
+                                  onLeftSwipe: () {
+                                    audio.removeUpcomingAt(idx);
+                                  },
+                                  child: ListTile(
+                                    leading: ArtworkImage(
+                                      url: t.thumbnailUrl,
+                                      width: 44,
+                                      height: 44,
+                                      borderRadius: p.thumbRadius,
+                                    ),
+                                    title: Text(
+                                      t.title,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: p.body(14, weight: FontWeight.w600),
+                                    ),
+                                    subtitle: Text(
+                                      t.artist,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: p.body(12, color: p.textSecondary),
+                                    ),
+                                    trailing: ReorderableDragStartListener(
+                                      index: idx,
+                                      child: Padding(
+                                        padding: const EdgeInsets.all(8.0),
+                                        child: Icon(
+                                          Icons.drag_handle_rounded,
+                                          color: p.textSecondary,
+                                        ),
+                                      ),
+                                    ),
+                                    onTap: () {
+                                      final targetIndex =
+                                          audio.currentIndex + 1 + idx;
+                                      if (targetIndex < audio.queue.length) {
+                                        audio.playTrack(
+                                          audio.queue[targetIndex],
+                                          queue: audio.queue,
+                                        );
+                                      }
+                                    },
+                                  ),
                                 );
                               },
-                              itemBuilder: (context, idx) {
-                                final track = upcoming[idx];
-                                return ListTile(
-                                  key: ValueKey('q_${track.id}_$idx'),
-                                  contentPadding: const EdgeInsets.symmetric(
-                                    horizontal: 16,
-                                    vertical: 2,
+                            ),
+                    ),
+
+                    // Spotify-style Bottom Shuffle & Timer Action Pills (from video_1.mp4)
+                    SafeArea(
+                      top: false,
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: GestureDetector(
+                                onTap: () {
+                                  HapticFeedback.selectionClick();
+                                  audio.toggleShuffle();
+                                },
+                                child: Container(
+                                  height: 44,
+                                  decoration: BoxDecoration(
+                                    color: audio.isShuffle
+                                        ? p.accent
+                                        : p.card,
+                                    borderRadius: BorderRadius.circular(
+                                      p.isRetro ? 0 : 12,
+                                    ),
                                   ),
-                                  leading: ArtworkImage(
-                                    url: track.thumbnailUrl,
-                                    width: 44,
-                                    height: 44,
-                                    borderRadius: p.thumbRadius,
-                                  ),
-                                  title: Text(
-                                    track.title,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: p.body(14, weight: FontWeight.w600),
-                                  ),
-                                  subtitle: Text(
-                                    track.artist,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: p.body(12, color: p.textSecondary),
-                                  ),
-                                  trailing: Row(
-                                    mainAxisSize: MainAxisSize.min,
+                                  child: Row(
+                                    mainAxisAlignment: MainAxisAlignment.center,
                                     children: [
-                                      IconButton(
-                                        visualDensity: VisualDensity.compact,
-                                        icon: Icon(
-                                          Icons.close_rounded,
-                                          color: p.textSecondary,
-                                          size: 18,
-                                        ),
-                                        onPressed: () =>
-                                            audio.removeUpcomingAt(idx),
+                                      Icon(
+                                        Icons.shuffle_rounded,
+                                        size: 18,
+                                        color: audio.isShuffle
+                                            ? Colors.black
+                                            : p.textPrimary,
                                       ),
-                                      ReorderableDragStartListener(
-                                        index: idx,
-                                        child: Padding(
-                                          padding: const EdgeInsets.all(6),
-                                          child: Icon(
-                                            Icons.drag_handle_rounded,
-                                            color: p.textSecondary,
-                                            size: 20,
-                                          ),
+                                      const SizedBox(width: 7),
+                                      Text(
+                                        'Shuffle',
+                                        style: p.label(
+                                          12,
+                                          color: audio.isShuffle
+                                              ? Colors.black
+                                              : p.textPrimary,
                                         ),
                                       ),
                                     ],
                                   ),
-                                  onTap: () => audio.jumpToUpcoming(idx),
-                                );
-                              },
+                                ),
+                              ),
                             ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: GestureDetector(
+                                onTap: () {
+                                  HapticFeedback.selectionClick();
+                                  if (audio.sleepTimerRemaining != null) {
+                                    audio.cancelSleepTimer();
+                                  } else {
+                                    audio.setSleepTimer(
+                                      const Duration(minutes: 30),
+                                    );
+                                  }
+                                },
+                                child: Container(
+                                  height: 44,
+                                  decoration: BoxDecoration(
+                                    color: audio.sleepTimerRemaining != null
+                                        ? p.accent
+                                        : p.card,
+                                    borderRadius: BorderRadius.circular(
+                                      p.isRetro ? 0 : 12,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Icon(
+                                        Icons.timer_outlined,
+                                        size: 18,
+                                        color: audio.sleepTimerRemaining != null
+                                            ? Colors.black
+                                            : p.textPrimary,
+                                      ),
+                                      const SizedBox(width: 7),
+                                      Text(
+                                        audio.sleepTimerRemaining != null
+                                            ? '${audio.sleepTimerRemaining!.inMinutes}m Timer'
+                                            : 'Timer (30m)',
+                                        style: p.label(
+                                          12,
+                                          color:
+                                              audio.sleepTimerRemaining != null
+                                                  ? Colors.black
+                                                  : p.textPrimary,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                   ],
                 ),
               );
             },
-          );
-        },
-      );
-    },
-  );
-}
-
-Future<void> showThemePickerSheet(BuildContext context) async {
-  await showModalBottomSheet(
-    context: context,
-    backgroundColor: Colors.transparent,
-    builder: (ctx) {
-      return ListenableBuilder(
-        listenable: ThemeManager.instance,
-        builder: (context, _) {
-          final p = ThemeManager.instance.palette;
-          return Container(
-            padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
-            decoration: BoxDecoration(
-              color: p.surface,
-              borderRadius: BorderRadius.vertical(
-                top: Radius.circular(p.isRetro ? 0 : 24),
-              ),
-              border: p.isRetro
-                  ? Border(
-                      top: BorderSide(color: p.accent, width: 2.5),
-                      left: BorderSide(color: p.border, width: 2.5),
-                      right: BorderSide(color: p.border, width: 2.5),
-                    )
-                  : Border(
-                      top: BorderSide(
-                        color: Colors.white.withValues(alpha: 0.14),
-                      ),
-                    ),
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Center(
-                  child: Container(
-                    width: 36,
-                    height: 4,
-                    color: p.textSecondary.withValues(alpha: 0.35),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                Text('Theme', style: p.heading(20)),
-                const SizedBox(height: 14),
-                ...SonicThemeType.values.map((type) {
-                  final opt = ThemeManager.instance.paletteFor(type);
-                  final selected = ThemeManager.instance.currentType == type;
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 10),
-                    child: GestureDetector(
-                      onTap: () => ThemeManager.instance.setTheme(type),
-                      child: Container(
-                        padding: const EdgeInsets.all(14),
-                        decoration: BoxDecoration(
-                          color: opt.isVibrant ? null : opt.background,
-                          gradient: opt.isVibrant
-                              ? LinearGradient(
-                                  begin: Alignment.topLeft,
-                                  end: Alignment.bottomRight,
-                                  colors: [
-                                    opt.dynamicSurface,
-                                    opt.dynamicSecondary,
-                                  ],
-                                )
-                              : null,
-                          borderRadius: BorderRadius.circular(
-                            opt.isRetro ? 0 : 14,
-                          ),
-                          border: Border.all(
-                            color: selected
-                                ? opt.accent
-                                : (opt.isRetro
-                                    ? opt.border
-                                    : Colors.white.withValues(alpha: 0.14)),
-                            width: selected ? 2.0 : (opt.isRetro ? 2.0 : 1.0),
-                          ),
-                          boxShadow: opt.pixelShadow,
-                        ),
-                        child: Row(
-                          children: [
-                            Container(
-                              width: 42,
-                              height: 42,
-                              decoration: BoxDecoration(
-                                color: opt.isRetro
-                                    ? opt.card
-                                    : (opt.isVibrant
-                                        ? Colors.white.withValues(alpha: 0.22)
-                                        : Colors.white),
-                                borderRadius: BorderRadius.circular(
-                                  opt.isRetro ? 0 : 10,
-                                ),
-                                border: opt.isRetro
-                                    ? Border.all(color: opt.accent, width: 2)
-                                    : null,
-                              ),
-                              child: Icon(
-                                opt.isRetro
-                                    ? Icons.equalizer_rounded
-                                    : opt.isVibrant
-                                        ? Icons.auto_awesome_rounded
-                                        : Icons.dark_mode_rounded,
-                                color: opt.isRetro
-                                    ? opt.accent
-                                    : (opt.isVibrant
-                                        ? Colors.white
-                                        : Colors.black),
-                                size: 22,
-                              ),
-                            ),
-                            const SizedBox(width: 14),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(opt.name, style: opt.heading(15)),
-                                  const SizedBox(height: 3),
-                                  Text(
-                                    opt.tagline,
-                                    style: opt.body(
-                                      12,
-                                      color: opt.textSecondary,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            if (selected)
-                              Icon(
-                                Icons.check_circle_rounded,
-                                color: opt.accent,
-                                size: 22,
-                              ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  );
-                }),
-              ],
-            ),
-          );
-        },
-      );
-    },
-  );
-}
-
-Future<SonicPlaylist?> showCreatePlaylistDialog(
-  BuildContext context, {
-  Track? initialTrack,
-}) async {
-  final controller = TextEditingController();
-  final p = ThemeManager.instance.palette;
-
-  final name = await showDialog<String>(
-    context: context,
-    builder: (ctx) => AlertDialog(
-      backgroundColor: p.surface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(p.isRetro ? 0 : 18),
-        side: p.isRetro
-            ? BorderSide(color: p.accent, width: 2)
-            : BorderSide(color: Colors.white.withValues(alpha: 0.12)),
-      ),
-      title: Text('New Playlist', style: p.heading(18)),
-      content: TextField(
-        controller: controller,
-        autofocus: true,
-        style: p.body(15),
-        decoration: InputDecoration(
-          hintText: 'Night Drive, Gym, Study...',
-          hintStyle: p.body(14, color: p.textSecondary.withValues(alpha: 0.6)),
-          enabledBorder: UnderlineInputBorder(
-            borderSide: BorderSide(color: p.textSecondary.withValues(alpha: 0.3)),
-          ),
-          focusedBorder: UnderlineInputBorder(
-            borderSide: BorderSide(color: p.accent, width: 2),
-          ),
-        ),
-        onSubmitted: (v) => Navigator.pop(ctx, v),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(ctx),
-          child: Text('Cancel', style: p.label(13, color: p.textSecondary)),
-        ),
-        FilledButton(
-          style: FilledButton.styleFrom(
-            backgroundColor: p.accent,
-            foregroundColor: Colors.black,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(p.isRetro ? 0 : 20),
-            ),
-          ),
-          onPressed: () => Navigator.pop(ctx, controller.text),
-          child: Text('Create', style: p.label(13, color: Colors.black)),
-        ),
-      ],
-    ),
-  );
-
-  if (name == null || name.trim().isEmpty) return null;
-  return LibraryManager.instance.createPlaylist(
-    name,
-    initialTrack: initialTrack,
-  );
-}
-
-Future<void> showAddToPlaylistSheet(BuildContext context, Track track) async {
-  final lib = LibraryManager.instance;
-
-  await showModalBottomSheet(
-    context: context,
-    backgroundColor: Colors.transparent,
-    builder: (ctx) {
-      return ListenableBuilder(
-        listenable: Listenable.merge([lib, ThemeManager.instance]),
-        builder: (context, _) {
-          final p = ThemeManager.instance.palette;
-          return Container(
-            padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
-            decoration: BoxDecoration(
-              color: p.surface,
-              borderRadius: BorderRadius.vertical(
-                top: Radius.circular(p.isRetro ? 0 : 24),
-              ),
-              border: p.isRetro
-                  ? Border(
-                      top: BorderSide(color: p.accent, width: 2.5),
-                      left: BorderSide(color: p.border, width: 2.5),
-                      right: BorderSide(color: p.border, width: 2.5),
-                    )
-                  : Border(
-                      top: BorderSide(
-                        color: Colors.white.withValues(alpha: 0.12),
-                      ),
-                    ),
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Center(
-                  child: Container(
-                    width: 36,
-                    height: 4,
-                    color: p.textSecondary.withValues(alpha: 0.35),
-                  ),
-                ),
-                const SizedBox(height: 14),
-                Text('Add to Playlist', style: p.heading(18)),
-                const SizedBox(height: 14),
-                Center(
-                  child: FilledButton.icon(
-                    style: FilledButton.styleFrom(
-                      backgroundColor: p.accent,
-                      foregroundColor: Colors.black,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 22,
-                        vertical: 12,
-                      ),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(p.isRetro ? 0 : 24),
-                      ),
-                    ),
-                    onPressed: () async {
-                      Navigator.pop(ctx);
-                      final created = await showCreatePlaylistDialog(
-                        context,
-                        initialTrack: track,
-                      );
-                      if (created != null && context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text('Added to "${created.name}"'),
-                            duration: const Duration(seconds: 2),
-                          ),
-                        );
-                      }
-                    },
-                    icon: const Icon(Icons.add_rounded, size: 20),
-                    label: Text(
-                      'New Playlist',
-                      style: p.label(13, color: Colors.black),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 14),
-                Flexible(
-                  child: ListView.builder(
-                    shrinkWrap: true,
-                    itemCount: lib.playlists.length,
-                    itemBuilder: (_, index) {
-                      final pl = lib.playlists[index];
-                      final alreadyIn = pl.tracks.any((t) => t.id == track.id);
-                      return ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        leading: CrateCoverArt(
-                          tracks: pl.tracks,
-                          size: 48,
-                          borderRadius: p.thumbRadius,
-                          fallbackIcon: Icons.album_rounded,
-                          fallbackGradient: [p.accent, p.accentSecondary],
-                        ),
-                        title: Text(
-                          pl.name,
-                          style: p.body(15, weight: FontWeight.w600),
-                        ),
-                        subtitle: Text(
-                          '${pl.tracks.length} songs',
-                          style: p.body(12, color: p.textSecondary),
-                        ),
-                        trailing: Icon(
-                          alreadyIn
-                              ? Icons.check_circle_rounded
-                              : Icons.add_circle_outline_rounded,
-                          color: alreadyIn ? p.accent : p.textSecondary,
-                        ),
-                        onTap: () async {
-                          final added =
-                              await lib.addTrackToPlaylist(pl.id, track);
-                          if (ctx.mounted) Navigator.pop(ctx);
-                          if (context.mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                  added
-                                      ? 'Added to "${pl.name}"'
-                                      : 'Already in "${pl.name}"',
-                                ),
-                                duration: const Duration(seconds: 2),
-                              ),
-                            );
-                          }
-                        },
-                      );
-                    },
-                  ),
-                ),
-              ],
-            ),
           );
         },
       );

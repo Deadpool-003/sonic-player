@@ -8,6 +8,59 @@ import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 import '../models/track.dart';
 
 class PlayableStream {
+
+  static const List<String> _languageKeywords = [
+    'tamil', 'hindi', 'telugu', 'malayalam', 'kannada',
+    'punjabi', 'bengali', 'marathi', 'korean', 'japanese', 'spanish', 'english',
+  ];
+
+  bool _matchesRequestedLanguage(String sourceTitle, String candidateTitle) {
+    final src = sourceTitle.toLowerCase();
+    final cand = candidateTitle.toLowerCase();
+
+    // 1. Check explicit language tags in source vs candidate
+    String? srcLang;
+    for (final lang in _languageKeywords) {
+      if (RegExp(r'\b' + lang + r'\b').hasMatch(src)) {
+        srcLang = lang;
+        break;
+      }
+    }
+
+    for (final lang in _languageKeywords) {
+      final candHasLang = RegExp(r'\b' + lang + r'\b').hasMatch(cand);
+      if (candHasLang) {
+        if (srcLang != null && srcLang != lang) return false;
+        if (srcLang == null && lang != 'english') return false;
+      }
+    }
+
+    // 2. Reject dubbed/translated/version swaps unless explicitly requested
+    if (!src.contains('dubbed') && cand.contains('dubbed')) return false;
+    if (!src.contains('version') &&
+        RegExp(r'\b(hindi|tamil|telugu|malayalam|kannada)\s+version\b').hasMatch(cand)) {
+      return false;
+    }
+
+    // 3. Enforce Unicode script consistency (Devanagari, Tamil, Telugu, Malayalam, Kannada, Hangul, Kana)
+    final scriptPatterns = [
+      RegExp(r'[\u0900-\u097F]'), // Devanagari (Hindi/Marathi)
+      RegExp(r'[\u0B80-\u0BFF]'), // Tamil
+      RegExp(r'[\u0C00-\u0C7F]'), // Telugu
+      RegExp(r'[\u0C80-\u0CFF]'), // Kannada
+      RegExp(r'[\u0D00-\u0D7F]'), // Malayalam
+      RegExp(r'[\uAC00-\uD7AF]'), // Korean Hangul
+      RegExp(r'[\u3040-\u30FF]'), // Japanese
+    ];
+    for (final rx in scriptPatterns) {
+      final srcHas = rx.hasMatch(sourceTitle);
+      final candHas = rx.hasMatch(candidateTitle);
+      if (srcHas != candHas) return false;
+    }
+
+    return true;
+  }
+
   final String url;
   final Map<String, String> headers;
   final String qualityInfo;

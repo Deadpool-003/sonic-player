@@ -15,16 +15,30 @@ class MainShell extends StatefulWidget {
   State<MainShell> createState() => _MainShellState();
 }
 
-class _MainShellState extends State<MainShell> {
+class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   int _tabIndex = 0;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     AudioManager.instance.warmUp();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) UpdateManager.instance.checkOnStartup(context);
+      if (mounted) UpdateManager.instance.checkForUpdates(context);
     });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      UpdateManager.instance.checkForUpdates(context);
+    }
   }
 
   @override

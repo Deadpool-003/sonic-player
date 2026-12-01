@@ -45,6 +45,7 @@ class SonicThemePalette {
   });
 
   bool get isDark => type == SonicThemeType.dark;
+  bool get isGaming => name == 'Cyber Gaming';
   bool get isRetro => type == SonicThemeType.retro;
   bool get isVibrant => type == SonicThemeType.vibrant;
 
