@@ -7,6 +7,8 @@ import '../services/library_manager.dart';
 import '../services/theme_manager.dart';
 import '../widgets/artwork_image.dart';
 import '../widgets/retro_widgets.dart';
+import '../widgets/theme_player_decks.dart';
+import '../services/sonic_dj_engine.dart';
 import '../widgets/sonic_gestures.dart';
 import '../widgets/sonic_sheets.dart';
 
@@ -108,6 +110,100 @@ class _PlayerScreenState extends State<PlayerScreen>
         setState(() => _seekFlashLabel = null);
       }
     });
+  }
+
+  Future<void> _showDjMoodSheet(BuildContext context) async {
+    await showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) {
+        return ListenableBuilder(
+          listenable: Listenable.merge([
+            SonicDjEngine.instance,
+            ThemeManager.instance,
+          ]),
+          builder: (_, _) {
+            final dj = SonicDjEngine.instance;
+            final p = ThemeManager.instance.palette;
+            return Container(
+              padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
+              decoration: BoxDecoration(
+                color: p.surface,
+                borderRadius: BorderRadius.vertical(
+                  top: Radius.circular(p.isRetro ? 0 : 24),
+                ),
+                border: Border(
+                  top: BorderSide(
+                    color: p.accent.withValues(alpha: 0.45),
+                    width: 1.5,
+                  ),
+                ),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 36,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: p.textSecondary.withValues(alpha: 0.35),
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      Icon(Icons.auto_awesome_rounded, color: p.accent),
+                      const SizedBox(width: 8),
+                      Text('Sonic Personal DJ', style: p.heading(19)),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(dj.currentReason, style: p.body(12, color: p.accent)),
+                  const SizedBox(height: 12),
+                  ...SonicDjEngine.moods.map((mood) {
+                    final active = _audio.isDjMode && dj.activeMoodId == mood.id;
+                    return ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(
+                        active
+                            ? Icons.radio_button_checked_rounded
+                            : Icons.auto_awesome_outlined,
+                        color: active ? p.accent : p.textSecondary,
+                      ),
+                      title: Text(
+                        mood.title,
+                        style: p.body(
+                          14,
+                          color: active ? p.accent : p.textPrimary,
+                          weight: FontWeight.w700,
+                        ),
+                      ),
+                      subtitle: Text(
+                        mood.subtitle,
+                        style: p.body(11.5, color: p.textSecondary),
+                      ),
+                      onTap: () {
+                        HapticFeedback.mediumImpact();
+                        Navigator.pop(ctx);
+                        _audio.startPersonalizedDj(
+                          moodId: mood.id,
+                          seed: _audio.currentTrack,
+                        );
+                      },
+                    );
+                  }),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
   }
 
   IconData _repeatIcon(SonicRepeatMode mode) {
@@ -363,57 +459,22 @@ class _PlayerScreenState extends State<PlayerScreen>
                                                     children: [
                                                       p.isRetro
                                                           ? _buildRetroDeckFrame(
-                                                              track
-                                                                  .thumbnailUrl,
+                                                              track.thumbnailUrl,
                                                               p,
                                                             )
-                                                          : AspectRatio(
-                                                              aspectRatio: 1,
-                                                              child: Container(
-                                                                decoration:
-                                                                    BoxDecoration(
-                                                                  borderRadius:
-                                                                      BorderRadius
-                                                                          .circular(
-                                                                    18,
-                                                                  ),
-                                                                  border: Border
-                                                                      .all(
-                                                                    color: Colors
-                                                                        .white
-                                                                        .withValues(
-                                                                      alpha: p.isVibrant
-                                                                          ? 0.25
-                                                                          : 0.1,
-                                                                    ),
-                                                                  ),
-                                                                  boxShadow: [
-                                                                    BoxShadow(
-                                                                      color: (p.isVibrant
-                                                                              ? p.dynamicSecondary
-                                                                              : Colors.black)
-                                                                          .withValues(
-                                                                        alpha:
-                                                                            0.45,
-                                                                      ),
-                                                                      blurRadius:
-                                                                          34,
-                                                                      offset:
-                                                                          const Offset(
-                                                                        0,
-                                                                        14,
-                                                                      ),
-                                                                    ),
-                                                                  ],
-                                                                ),
-                                                                child:
-                                                                    ArtworkImage(
-                                                                  url: track
-                                                                      .thumbnailUrl,
-                                                                  borderRadius:
-                                                                      18,
-                                                                ),
-                                                              ),
+                                                          : StreamBuilder<bool>(
+                                                              stream: _audio.player.playingStream,
+                                                              builder: (_, playSnap) {
+                                                                return SonicThemedArtworkStage(
+                                                                  themeKey: ThemeManager.instance.themeKey,
+                                                                  artworkUrl: track.thumbnailUrl,
+                                                                  title: track.title,
+                                                                  artist: track.artist,
+                                                                  isPlaying: playSnap.data ?? false,
+                                                                  isDjMode: _audio.isDjMode,
+                                                                  palette: p,
+                                                                );
+                                                              },
                                                             ),
                                                       AnimatedScale(
                                                         scale: _heartBurst
@@ -503,6 +564,36 @@ class _PlayerScreenState extends State<PlayerScreen>
                           ),
 
                           const SizedBox(height: 10),
+
+                          if (_audio.isDjMode && _audio.djReason != null)
+                            GestureDetector(
+                              onTap: () => _showDjMoodSheet(context),
+                              child: Container(
+                                width: double.infinity,
+                                margin: const EdgeInsets.only(bottom: 8),
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                                decoration: BoxDecoration(
+                                  color: p.accent.withValues(alpha: 0.14),
+                                  borderRadius: BorderRadius.circular(p.isRetro ? 0 : 999),
+                                  border: Border.all(color: p.accent.withValues(alpha: 0.40)),
+                                ),
+                                child: Row(
+                                  children: [
+                                    Icon(Icons.auto_awesome_rounded, size: 14, color: p.accent),
+                                    const SizedBox(width: 6),
+                                    Expanded(
+                                      child: Text(
+                                        _audio.djReason!,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: p.label(10.5, color: p.accent),
+                                      ),
+                                    ),
+                                    Text('SWITCH', style: p.label(9.5, color: p.textPrimary)),
+                                  ],
+                                ),
+                              ),
+                            ),
 
                           // Live single-line synced lyric preview (tap to expand full lyrics)
                           if (!_showLyrics && _audio.currentLyrics.isNotEmpty)
@@ -703,6 +794,18 @@ class _PlayerScreenState extends State<PlayerScreen>
                                         );
                                       },
                                     )
+                                  else if (ThemeManager.instance.themeKey == 'gaming')
+                                    GamingLaserSlider(
+                                      value: displayMs,
+                                      max: maxMs,
+                                      activeColor: p.accent,
+                                      secondaryColor: p.accentSecondary,
+                                      onChanged: (v) => setState(() => _draggingMs = v),
+                                      onChangeEnd: (v) {
+                                        setState(() => _draggingMs = null);
+                                        _audio.player.seek(Duration(milliseconds: v.round()));
+                                      },
+                                    )
                                   else
                                     SliderTheme(
                                       data: SliderTheme.of(context).copyWith(
@@ -894,11 +997,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                                   onTap: _audio.isLoadingDj
                                       ? null
                                       : () {
-                                          if (_audio.isDjMode) {
-                                            _audio.switchDjVibe();
-                                          } else {
-                                            _audio.startTrackRadio(track);
-                                          }
+                                          _showDjMoodSheet(context);
                                         },
                                   child: Container(
                                     padding: const EdgeInsets.symmetric(

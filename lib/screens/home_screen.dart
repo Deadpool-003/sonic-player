@@ -7,6 +7,7 @@ import '../services/follow_manager.dart';
 import '../services/podcast_manager.dart';
 import '../services/library_manager.dart';
 import '../services/theme_manager.dart';
+import '../widgets/sonic_welcome_home.dart';
 import '../services/update_manager.dart';
 import '../widgets/artwork_image.dart';
 import '../widgets/retro_widgets.dart';
@@ -38,6 +39,9 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) SonicWelcomeManager.showIfFirstLaunch(context);
+    });
     FollowManager.instance.refreshFeed();
     PodcastManager.instance.refreshFollowedFeed();
   }
@@ -538,6 +542,8 @@ class _HomeScreenState extends State<HomeScreen> {
               ],
 
               // Podcasts You Follow + Latest Episodes on Home
+              const SonicHomeHeroDeck(),
+
               ValueListenableBuilder<AppUpdateInfo?>(
                 valueListenable: UpdateManager.instance.availableUpdate,
                 builder: (context, updateInfo, _) {

@@ -1,3 +1,4 @@
+import 'sonic_dj_engine.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:math';
@@ -304,6 +305,7 @@ class AudioManager extends ChangeNotifier {
   // Song Mixing & Blending state
   int crossfadeSeconds = 0; // 0 (Off), 3, 5, 8, 12
   String blendStyle = 'Smooth Fade';
+  String? djReason;
   bool _isCrossfading = false;
 
   // Silent error grace timer so transient hiccups never pop up on screen
@@ -1270,8 +1272,10 @@ class AudioManager extends ChangeNotifier {
       final elapsed = DateTime.now().difference(_trackStartedAt!).inSeconds;
       if (elapsed >= 3 && elapsed < 20) {
         _recordTrackOutcome(currentTrack, skippedEarly: true);
+        SonicDjEngine.instance.recordSignal(track: currentTrack!, delta: -2.5, reasonHint: 'Noted — steering away from that vibe');
       } else if (elapsed >= 45) {
         _recordTrackOutcome(currentTrack, skippedEarly: false);
+        SonicDjEngine.instance.recordSignal(track: currentTrack!, delta: 1.8, reasonHint: 'Boosting more tracks like "${currentTrack!.artist}"');
       }
     }
     _trackStartedAt = DateTime.now();
@@ -1391,6 +1395,36 @@ class AudioManager extends ChangeNotifier {
     if (!hasPrevious) return;
     currentIndex--;
     await playTrack(queue[currentIndex], keepDjState: isDjMode);
+  }
+
+  Future<void> startPersonalizedDj({String? moodId, Track? seed}) async {
+    if (isLoadingDj) return;
+    isLoadingDj = true;
+    notifyListeners();
+    try {
+      if (moodId != null) {
+        await SonicDjEngine.instance.setMood(moodId);
+      }
+      final result = await SonicDjEngine.instance.buildPersonalizedQueue(
+        searchFn: (q) => musicService.searchTracks(q),
+        seedTrack: seed ?? currentTrack,
+        moodOverride: moodId,
+      );
+      if (result.tracks.isNotEmpty) {
+        isDjMode = true;
+        djVibeTitle = result.vibeLabel;
+        djReason = result.reason;
+        final seedNow = seed ?? currentTrack;
+        if (seedNow != null && currentIndex >= 0 && queue.isNotEmpty) {
+          queue.replaceRange(currentIndex + 1, queue.length, result.tracks);
+        } else {
+          await playTrack(result.tracks.first, queue: result.tracks);
+        }
+      }
+    } finally {
+      isLoadingDj = false;
+      notifyListeners();
+    }
   }
 
   void setCrossfadeSeconds(int seconds) {

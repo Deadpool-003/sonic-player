@@ -190,6 +190,33 @@ class SonicThemePalette {
 }
 
 class ThemeManager extends ChangeNotifier {
+  String get themeKey => currentType.name;
+
+  void setThemeByKey(String key) {
+    switch (key) {
+      case 'dark':
+        setTheme(SonicThemeType.dark);
+        return;
+      case 'vibrant':
+        setTheme(SonicThemeType.vibrant);
+        return;
+      case 'retro':
+        setTheme(SonicThemeType.retro);
+        return;
+      case 'gaming':
+        setTheme(SonicThemeType.gaming);
+        return;
+      case 'oled':
+        setTheme(SonicThemeType.oled);
+        return;
+      case 'sunset':
+        setTheme(SonicThemeType.sunset);
+        return;
+      default:
+        return;
+    }
+  }
+
   static final ThemeManager instance = ThemeManager._internal();
   ThemeManager._internal();
 

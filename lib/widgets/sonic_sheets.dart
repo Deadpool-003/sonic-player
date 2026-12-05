@@ -269,7 +269,7 @@ Future<void> showQueueSheet(BuildContext context) async {
                           url: current.thumbnailUrl,
                           width: 46,
                           height: 46,
-                          borderRadius: p.thumbRadius,
+                          borderRadius: ThemeManager.instance.themeKey == 'sunset' ? 999 : (ThemeManager.instance.themeKey == 'gaming' ? 4 : p.thumbRadius),
                         ),
                         title: Text(
                           current.title,
@@ -356,7 +356,7 @@ Future<void> showQueueSheet(BuildContext context) async {
                                       url: t.thumbnailUrl,
                                       width: 44,
                                       height: 44,
-                                      borderRadius: p.thumbRadius,
+                                      borderRadius: ThemeManager.instance.themeKey == 'sunset' ? 999 : (ThemeManager.instance.themeKey == 'gaming' ? 4 : p.thumbRadius),
                                     ),
                                     title: Text(
                                       t.title,
@@ -564,7 +564,7 @@ Future<void> showTrackOptionsSheet(
                       url: track.thumbnailUrl,
                       width: 52,
                       height: 52,
-                      borderRadius: p.thumbRadius,
+                      borderRadius: ThemeManager.instance.themeKey == 'sunset' ? 999 : (ThemeManager.instance.themeKey == 'gaming' ? 4 : p.thumbRadius),
                     ),
                     const SizedBox(width: 14),
                     Expanded(
@@ -907,7 +907,7 @@ class SonicTrackTile extends StatelessWidget {
                     url: track.thumbnailUrl,
                     width: 50,
                     height: 50,
-                    borderRadius: p.thumbRadius,
+                    borderRadius: ThemeManager.instance.themeKey == 'sunset' ? 999 : (ThemeManager.instance.themeKey == 'gaming' ? 4 : p.thumbRadius),
                   ),
                 ),
                 const SizedBox(width: 12),
@@ -1448,7 +1448,7 @@ Future<void> showAddToPlaylistSheet(BuildContext context, Track track) async {
                         leading: CrateCoverArt(
                           tracks: pl.tracks,
                           size: 48,
-                          borderRadius: p.thumbRadius,
+                          borderRadius: ThemeManager.instance.themeKey == 'sunset' ? 999 : (ThemeManager.instance.themeKey == 'gaming' ? 4 : p.thumbRadius),
                           fallbackIcon: Icons.album_rounded,
                           fallbackGradient: [p.accent, p.accentSecondary],
                         ),
