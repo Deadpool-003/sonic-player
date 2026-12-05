@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path name="sonic_cache" path="." />
+    <external-cache-path name="sonic_ext_cache" path="." />
+    <files-path name="sonic_files" path="." />
+    <external-files-path name="sonic_ext_files" path="." />
+</paths>
