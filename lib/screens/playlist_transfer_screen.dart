@@ -1,3 +1,4 @@
+import '../services/search_precision.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../services/audio_manager.dart';

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../services/audio_manager.dart';
 import '../services/update_manager.dart';
 import '../services/theme_manager.dart';
+import '../widgets/sonic_theme_chrome.dart';
 import '../widgets/retro_widgets.dart';
 import '../widgets/sonic_sheets.dart';
 import 'home_screen.dart';
@@ -79,7 +80,10 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
               ],
             ),
           ),
-          bottomNavigationBar: Container(
+          bottomNavigationBar: SonicThemedNavContainer(
+            themeKey: ThemeManager.instance.themeKey,
+            p: p,
+            child: Container(
             decoration: BoxDecoration(
               color: p.isVibrant
                   ? Color.lerp(p.background, Colors.black, 0.35)
@@ -128,6 +132,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                 ),
               ),
             ),
+          ),
           ),
         );
       },

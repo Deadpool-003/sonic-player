@@ -46,6 +46,8 @@ class SonicThemePalette {
 
   bool get isDark => type == SonicThemeType.dark;
   bool get isGaming => name == 'Cyber Gaming';
+  bool get isSunset => name == 'Sunset Lo-Fi';
+  bool get isOled => name == 'Midnight OLED';
   bool get isRetro => type == SonicThemeType.retro;
   bool get isVibrant => type == SonicThemeType.vibrant;
 
@@ -128,63 +130,46 @@ class SonicThemePalette {
     bool highlightBorder = false,
     bool glass = false,
   }) {
-    if (isRetro) {
-      return BoxDecoration(
-        color: color ?? card,
-        borderRadius: BorderRadius.zero,
-        border: Border(
-          top: BorderSide(
-            color: highlightBorder ? accent : const Color(0xFF5A5F70),
-            width: borderWidth,
-          ),
-          left: BorderSide(
-            color: highlightBorder ? accent : const Color(0xFF5A5F70),
-            width: borderWidth,
-          ),
-          right: BorderSide(
-            color: highlightBorder ? accent : border,
-            width: borderWidth,
-          ),
-          bottom: BorderSide(
-            color: highlightBorder ? accent : border,
-            width: borderWidth,
-          ),
-        ),
-        boxShadow: pixelShadow,
-      );
-    }
-
-    if (isVibrant) {
-      // Automatically swap milky translucent white overlays to crisp solid sapphire cards
-      final bool isMilkyWhite = color != null &&
-          color.r > 0.98 &&
-          color.g > 0.98 &&
-          color.b > 0.98 &&
-          color.a < 0.30;
-      final resolvedColor = (color == null || isMilkyWhite) ? card : color;
-
-      return BoxDecoration(
-        color: resolvedColor,
-        borderRadius: BorderRadius.circular(radius ?? cardRadius),
-        border: Border.all(
-          color: highlightBorder
-              ? accent.withValues(alpha: 0.90)
-              : accentSecondary.withValues(alpha: 0.28),
-          width: highlightBorder ? 1.5 : 1.0,
-        ),
-      );
-    }
-
-    // Pure OLED Dark
+    final effectiveRadius = isRetro
+        ? 0.0
+        : (isGaming ? 4.0 : (isSunset ? ((radius ?? 16.0) + 6.0) : (isOled ? 14.0 : (radius ?? 16.0))));
+    final baseColor = isOled
+        ? Colors.black
+        : (color ?? (glass ? surface.withValues(alpha: isVibrant ? 0.62 : 0.84) : card));
+    final borderColor = highlightBorder
+        ? accent
+        : (isRetro
+            ? accent.withValues(alpha: 0.45)
+            : (isGaming
+                ? accent.withValues(alpha: 0.55)
+                : (isOled
+                    ? Colors.white.withValues(alpha: 0.16)
+                    : (isSunset
+                        ? accent.withValues(alpha: 0.26)
+                        : Colors.white.withValues(alpha: isVibrant ? 0.18 : 0.09)))));
+    final borderWidth = (isRetro || isGaming)
+        ? (highlightBorder ? 2.0 : 1.3)
+        : (isOled ? 0.8 : 1.0);
     return BoxDecoration(
-      color: color ?? card,
-      borderRadius: BorderRadius.circular(radius ?? cardRadius),
-      border: Border.all(
-        color: highlightBorder
-            ? Colors.white.withValues(alpha: 0.45)
-            : Colors.white.withValues(alpha: glass ? 0.08 : 0.05),
-        width: 1.0,
-      ),
+      color: baseColor,
+      borderRadius: BorderRadius.circular(effectiveRadius),
+      border: Border.all(color: borderColor, width: borderWidth),
+      boxShadow: isGaming
+          ? [
+              BoxShadow(
+                color: accent.withValues(alpha: highlightBorder ? 0.24 : 0.10),
+                blurRadius: 14,
+              ),
+            ]
+          : (isSunset
+              ? [
+                  BoxShadow(
+                    color: accentSecondary.withValues(alpha: 0.12),
+                    blurRadius: 18,
+                    offset: const Offset(0, 6),
+                  ),
+                ]
+              : null),
     );
   }
 }

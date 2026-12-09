@@ -366,9 +366,24 @@ class SearchPrecision {
         },
       ).timeout(const Duration(seconds: 8));
 
-      if (tokenRes.statusCode != 200) return all;
-      final tokenJson = jsonDecode(tokenRes.body);
-      final token = tokenJson is Map ? tokenJson['accessToken'] as String? : null;
+      String? token;
+      if (tokenRes.statusCode == 200) {
+        final tokenJson = jsonDecode(tokenRes.body);
+        token = tokenJson is Map ? tokenJson['accessToken'] as String? : null;
+      }
+      // Fallback: extract anonymous web accessToken directly from playlist HTML
+      if (token == null || token.isEmpty) {
+        final pageRes = await client.get(
+          Uri.parse('https://open.spotify.com/playlist/$playlistId'),
+          headers: const {
+            'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36',
+          },
+        ).timeout(const Duration(seconds: 10));
+        if (pageRes.statusCode == 200) {
+          final m = RegExp(r'"accessToken"\s*:\s*"([^"]+)"').firstMatch(pageRes.body);
+          token = m?.group(1);
+        }
+      }
       if (token == null || token.isEmpty) return all;
 
       int offset = 0;

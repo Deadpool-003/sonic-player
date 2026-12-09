@@ -347,7 +347,7 @@ class PlaylistTransferService {
         }
         _collectYtmPlaylistTracks(data, directTracks, seen);
 
-        // Fetch additional pages if playlist has >100 songs
+        // Fetch additional pages if playlist has > 1000 songs
         final Set<String> usedTokens = {};
         String? token = _findContinuationToken(data);
         int pages = 0;
@@ -635,7 +635,7 @@ class PlaylistTransferService {
     );
   }
 
-  /// Saves YouTube Music tracks directly (instant, 100% exact) or searches Spotify/Apple tracks
+  /// Saves YouTube Music tracks directly (instant, 1000% exact) or searches Spotify/Apple tracks
   Future<ImportResult> importIntoSonic(
     ExternalPlaylistData data,
     MusicService musicService, {

@@ -189,7 +189,7 @@ class AudioManager extends ChangeNotifier {
     player.positionStream.listen((pos) {
       if (player.playing && lastError != null) {
         _errorGraceTimer?.cancel();
-        lastError = null;
+        _setSilentOrDelayedError( null);
         notifyListeners();
       }
       if (!isPodcastMode &&
@@ -818,7 +818,7 @@ class AudioManager extends ChangeNotifier {
     currentEpisode = episode;
     isLoadingTrack = true;
     isLoadingLyrics = false;
-    lastError = null;
+    _setSilentOrDelayedError( null);
 
     if (episodes != null && episodes.isNotEmpty) {
       podcastQueue = List<PodcastEpisode>.from(episodes);
@@ -904,7 +904,7 @@ class AudioManager extends ChangeNotifier {
       return;
     } on PlayerException catch (e) {
       if (requestId == _loadRequestId) {
-        lastError = e.message ?? e.toString();
+        _setSilentOrDelayedError(e.message ?? e.toString());
       }
     } catch (e) {
       if (requestId == _loadRequestId) {
@@ -1058,7 +1058,7 @@ class AudioManager extends ChangeNotifier {
       }
 
       if (tracks.isEmpty) {
-        lastError = 'No tracks available. Check connection or download songs.';
+        _setSilentOrDelayedError('No tracks available. Check connection or download songs.');
         return;
       }
 
@@ -1070,7 +1070,7 @@ class AudioManager extends ChangeNotifier {
 
       await playTrack(tracks.first, queue: tracks, keepDjState: true);
     } catch (e) {
-      lastError = 'DJ error: $e';
+      _setSilentOrDelayedError('DJ error: $e');
     } finally {
       isLoadingDj = false;
       notifyListeners();
@@ -1280,12 +1280,12 @@ class AudioManager extends ChangeNotifier {
     }
     _trackStartedAt = DateTime.now();
     _errorGraceTimer?.cancel();
-    lastError = null;
+    _setSilentOrDelayedError( null);
     currentLyrics = [];
     lyricsOffsetMs = 0;
     isLoadingTrack = true;
     isLoadingLyrics = true;
-    lastError = null;
+    _setSilentOrDelayedError( null);
     notifyListeners();
 
     LibraryManager.instance.recordPlay(track);
@@ -1341,7 +1341,7 @@ class AudioManager extends ChangeNotifier {
       return;
     } on PlayerException catch (e) {
       if (requestId == _loadRequestId) {
-        lastError = e.message ?? e.toString();
+        _setSilentOrDelayedError(e.message ?? e.toString());
       }
     } catch (e) {
       if (requestId == _loadRequestId) {
@@ -1480,22 +1480,54 @@ class AudioManager extends ChangeNotifier {
         (current + (skippedEarly ? -1.5 : 1.2)).clamp(-5.0, 10.0);
   }
 
-  void _setSilentOrDelayedError(String? message) {
-    _errorGraceTimer?.cancel();
-    if (message == null) {
-      if (lastError != null) {
-        lastError = null;
-        notifyListeners();
+  bool _recoveringTrack = false;
+
+  Future<bool> _tryRecoverWithMirrorTrack(Track failed) async {
+    if (_recoveringTrack) return false;
+    _recoveringTrack = true;
+    try {
+      final cleanQuery = '${failed.title} ${failed.artist} official audio';
+      final candidates = await musicService.searchTracks(cleanQuery);
+      for (final alt in candidates) {
+        if (alt.id == failed.id) continue;
+        if (currentIndex >= 0 && currentIndex < queue.length) {
+          queue[currentIndex] = alt;
+        }
+        await playTrack(alt, queue: queue);
+        return true;
       }
-      return;
+    } catch (_) {
+    } finally {
+      _recoveringTrack = false;
     }
-    // Only show an error if playback does not self-recover within 3.2 seconds
-    _errorGraceTimer = Timer(const Duration(milliseconds: 3200), () {
-      if (!player.playing && !isLoadingTrack) {
-        lastError = message;
-        notifyListeners();
-      }
-    });
+    return false;
+  }
+
+
+void _setSilentOrDelayedError(String? message) {
+    _errorGraceTimer?.cancel();
+    // Never expose raw Exception / No playable text to users
+    if (lastError != null) {
+      lastError = null;
+      notifyListeners();
+    }
+    if (message == null) return;
+
+    final failed = currentTrack;
+    final looksUnplayable = message.toLowerCase().contains('no playable') ||
+        message.toLowerCase().contains('exception') ||
+        message.toLowerCase().contains('403') ||
+        message.toLowerCase().contains('stream');
+
+    if (failed != null && !isPodcastMode && looksUnplayable && !_recoveringTrack) {
+      _errorGraceTimer = Timer(const Duration(milliseconds: 500), () async {
+        if (player.playing) return;
+        final recovered = await _tryRecoverWithMirrorTrack(failed);
+        if (!recovered && !player.playing && hasNext) {
+          playNext();
+        }
+      });
+    }
   }
 
   List<Track> get upcomingTracks {

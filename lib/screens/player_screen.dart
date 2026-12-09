@@ -7,6 +7,7 @@ import '../services/library_manager.dart';
 import '../services/theme_manager.dart';
 import '../widgets/artwork_image.dart';
 import '../widgets/retro_widgets.dart';
+import '../widgets/sonic_theme_chrome.dart';
 import '../widgets/theme_player_decks.dart';
 import '../services/sonic_dj_engine.dart';
 import '../widgets/sonic_gestures.dart';
@@ -807,37 +808,16 @@ class _PlayerScreenState extends State<PlayerScreen>
                                       },
                                     )
                                   else
-                                    SliderTheme(
-                                      data: SliderTheme.of(context).copyWith(
-                                        trackHeight: 4,
-                                        thumbShape: const RoundSliderThumbShape(
-                                          enabledThumbRadius: 6,
-                                        ),
-                                        overlayShape:
-                                            const RoundSliderOverlayShape(
-                                          overlayRadius: 14,
-                                        ),
-                                        activeTrackColor: p.isVibrant
-                                            ? Colors.white
-                                            : p.accent,
-                                        inactiveTrackColor: Colors.white
-                                            .withValues(alpha: 0.22),
-                                        thumbColor: p.isVibrant
-                                            ? Colors.white
-                                            : p.accent,
-                                      ),
-                                      child: Slider(
-                                        value: displayMs,
-                                        max: maxMs,
-                                        onChanged: (v) =>
-                                            setState(() => _draggingMs = v),
-                                        onChangeEnd: (v) {
-                                          setState(() => _draggingMs = null);
-                                          _audio.player.seek(
-                                            Duration(milliseconds: v.round()),
-                                          );
-                                        },
-                                      ),
+                                    SonicThemedProgressSlider(
+                                      themeKey: ThemeManager.instance.themeKey,
+                                      value: displayMs,
+                                      max: maxMs,
+                                      p: p,
+                                      onChanged: (v) => setState(() => _draggingMs = v),
+                                      onChangeEnd: (v) {
+                                        setState(() => _draggingMs = null);
+                                        _audio.player.seek(Duration(milliseconds: v.round()));
+                                      },
                                     ),
                                   Row(
                                     mainAxisAlignment:
@@ -906,35 +886,13 @@ class _PlayerScreenState extends State<PlayerScreen>
                                   stream: _audio.player.playingStream,
                                   builder: (_, snap) {
                                     final playing = snap.data ?? false;
-                                    return GestureDetector(
-                                      onTap: _audio.togglePlayPause,
-                                      child: Container(
-                                        width: 68,
-                                        height: 68,
-                                        decoration: BoxDecoration(
-                                          color: p.isVibrant
-                                              ? Colors.white
-                                              : p.accent,
-                                          borderRadius: BorderRadius.circular(
-                                            p.isRetro ? 0 : 34,
-                                          ),
-                                          border: p.isRetro
-                                              ? Border.all(
-                                                  color: p.textPrimary,
-                                                  width: 2.5,
-                                                )
-                                              : null,
-                                          boxShadow: p.pixelShadow,
-                                        ),
-                                        child: Icon(
-                                          playing
-                                              ? Icons.pause_rounded
-                                              : Icons.play_arrow_rounded,
-                                          color: Colors.black,
-                                          size: 38,
-                                        ),
-                                      ),
-                                    );
+                                    return SonicThemedPlayButton(
+                                                themeKey: ThemeManager.instance.themeKey,
+                                                isPlaying: playing,
+                                                isLoading: _audio.isLoadingTrack,
+                                                p: p,
+                                                onTap: _audio.togglePlayPause,
+                                              );
                                   },
                                 ),
                               const SizedBox(width: 20),
