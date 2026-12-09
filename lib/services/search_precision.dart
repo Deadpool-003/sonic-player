@@ -388,7 +388,7 @@ class SearchPrecision {
 
       int offset = 0;
       const int pageSize = 100;
-      while (offset < 1000) {
+      while (offset < 2000) {
         final uri = Uri.parse(
           'https://api.spotify.com/v1/playlists/$playlistId/tracks?limit=$pageSize&offset=$offset&fields=items(track(name,duration_ms,artists(name))),next',
         );

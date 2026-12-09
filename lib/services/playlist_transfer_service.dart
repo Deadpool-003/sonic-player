@@ -35,6 +35,67 @@ class ImportResult {
 }
 
 class PlaylistTransferService {
+
+  List<String> _splitCsvLine(String line) {
+    final fields = <String>[];
+    final buf = StringBuffer();
+    bool inQuotes = false;
+    for (int i = 0; i < line.length; i++) {
+      final ch = line[i];
+      if (ch == '"') {
+        if (inQuotes && i + 1 < line.length && line[i + 1] == '"') {
+          buf.write('"');
+          i++;
+        } else {
+          inQuotes = !inQuotes;
+        }
+      } else if (ch == ',' && !inQuotes) {
+        fields.add(buf.toString().trim());
+        buf.clear();
+      } else {
+        buf.write(ch);
+      }
+    }
+    fields.add(buf.toString().trim());
+    return fields;
+  }
+
+  List<({String title, String artist})>? _tryParseCsvPlaylist(String rawText) {
+    final lines = rawText
+        .split(RegExp(r'\r?\n'))
+        .map((l) => l.trim())
+        .where((l) => l.isNotEmpty)
+        .toList();
+    if (lines.length < 2) return null;
+
+    final header = _splitCsvLine(lines.first).map((h) => h.toLowerCase()).toList();
+    final titleIdx = header.indexWhere(
+      (h) => h == 'track name' || h == 'song' || h == 'title' || h == 'name',
+    );
+    if (titleIdx == -1) return null;
+
+    final artistIdx = header.indexWhere(
+      (h) =>
+          h.contains('artist') ||
+          h == 'singer' ||
+          h == 'composer' ||
+          h == 'creator',
+    );
+
+    final out = <({String title, String artist})>[];
+    for (int i = 1; i < lines.length && out.length < 2000; i++) {
+      final cols = _splitCsvLine(lines[i]);
+      if (titleIdx >= cols.length) continue;
+      final title = cols[titleIdx].trim();
+      if (title.isEmpty) continue;
+      final artist = (artistIdx != -1 && artistIdx < cols.length)
+          ? cols[artistIdx].replaceAll(';', ', ').trim()
+          : '';
+      out.add((title: title, artist: artist));
+    }
+    return out.isEmpty ? null : out;
+  }
+
   final http.Client _http = http.Client();
 
   static const Map<String, String> _browserHeaders = {
@@ -347,13 +408,13 @@ class PlaylistTransferService {
         }
         _collectYtmPlaylistTracks(data, directTracks, seen);
 
-        // Fetch additional pages if playlist has > 1000 songs
+        // Fetch additional pages if playlist has > 100 songs
         final Set<String> usedTokens = {};
         String? token = _findContinuationToken(data);
         int pages = 0;
         while (token != null &&
-            pages < 4 &&
-            directTracks.length < 300 &&
+            pages < 25 &&
+            directTracks.length < 2000 &&
             usedTokens.add(token)) {
           pages++;
           final nextRes = await _http
@@ -387,7 +448,7 @@ class PlaylistTransferService {
           playlistName = pl.title.trim();
         }
         await for (final video
-            in yt.playlists.getVideos(pl.id).take(250)) {
+            in yt.playlists.getVideos(pl.id).take(2000)) {
           final id = video.id.value;
           if (id.isNotEmpty && seen.add(id)) {
             directTracks.add(
@@ -469,6 +530,17 @@ class PlaylistTransferService {
       if (title.isNotEmpty) {
         entries.add((title: title, artist: artist));
       }
+    }
+
+    // Try paginated Spotify Web API to pull up to 2,000 tracks (bypasses 100-track embed cap)
+    final paginated =
+        await SearchPrecision.fetchAllSpotifyPlaylistTracks(playlistId);
+    if (paginated.length > entries.length) {
+      entries
+        ..clear()
+        ..addAll(
+          paginated.map((s) => (title: s.title, artist: s.artist)),
+        );
     }
 
     if (entries.isEmpty) {
@@ -594,6 +666,15 @@ class PlaylistTransferService {
   }
 
   ExternalPlaylistData parseTextList(String name, String rawText) {
+    final csvEntries = _tryParseCsvPlaylist(rawText);
+    if (csvEntries != null && csvEntries.isNotEmpty) {
+      return ExternalPlaylistData(
+        name: name.trim().isEmpty ? 'Imported Playlist' : name.trim(),
+        source: 'CSV Import',
+        entries: csvEntries,
+      );
+    }
+
     final lines = rawText
         .split(RegExp(r'\r?\n'))
         .map((l) => l.trim())
@@ -635,7 +716,7 @@ class PlaylistTransferService {
     );
   }
 
-  /// Saves YouTube Music tracks directly (instant, 1000% exact) or searches Spotify/Apple tracks
+  /// Saves YouTube Music tracks directly (instant, 100% exact) or searches Spotify/Apple tracks
   Future<ImportResult> importIntoSonic(
     ExternalPlaylistData data,
     MusicService musicService, {
