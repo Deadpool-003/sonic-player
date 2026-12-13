@@ -181,6 +181,19 @@ class SonicAudioHandler extends BaseAudioHandler with SeekHandler {
 }
 
 class AudioManager extends ChangeNotifier {
+  int _sonicSwitchToken = 0;
+
+  void _prefetchQueueNeighbors() {
+    if (queue.isEmpty || currentIndex < 0) return;
+    final ids = <String>[];
+    if (currentIndex + 1 < queue.length) ids.add(queue[currentIndex + 1].id);
+    if (currentIndex + 2 < queue.length) ids.add(queue[currentIndex + 2].id);
+    if (currentIndex - 1 >= 0) ids.add(queue[currentIndex - 1].id);
+    if (ids.isNotEmpty) {
+      InnerTubeStreamClient.prefetchQueue(ids);
+    }
+  }
+
   static final AudioManager instance = AudioManager._internal();
 
   late final SonicDjService _djService;
@@ -863,6 +876,7 @@ class AudioManager extends ChangeNotifier {
       if (episode.audioUrl.startsWith('yt://')) {
         final videoId = episode.audioUrl.substring(5);
         final playable = await musicService.getPlayableStream(videoId);
+        if (currentTrack != null && currentTrack!.id != videoId) return;
         if (requestId != _loadRequestId) return;
 
         _streamsByReqId[requestId] = (trackId: videoId, stream: playable);
@@ -1228,6 +1242,14 @@ class AudioManager extends ChangeNotifier {
     List<Track>? queue,
     bool keepDjState = false,
   }) async {
+    // [SONIC_INSTANT_SWITCH]
+    _sonicSwitchToken++;
+    _errorGraceTimer?.cancel();
+    InnerTubeStreamClient.setActiveTrack(track.id);
+    if (currentTrack?.id != track.id) {
+      player.pause().then((_) {}, onError: (_) {});
+    }
+
     // [SONIC_SAME_TRACK_GUARD]
     if (!isPodcastMode &&
         currentTrack?.id == track.id &&
@@ -1336,6 +1358,7 @@ class AudioManager extends ChangeNotifier {
         _prebufferUpcoming();
       } else {
         final playable = await musicService.getPlayableStream(track.id);
+        if (currentTrack != null && currentTrack!.id != track.id) return;
         if (requestId != _loadRequestId) return;
 
         try {
@@ -1521,6 +1544,7 @@ class AudioManager extends ChangeNotifier {
           initialPosition: startPos,
         );
         await player.play();
+      _prefetchQueueNeighbors();
         return true;
       }
 
@@ -1537,6 +1561,7 @@ class AudioManager extends ChangeNotifier {
           if (altUrl != null) {
             await player.setAudioSource(AudioSource.uri(Uri.parse(altUrl)));
             await player.play();
+      _prefetchQueueNeighbors();
             return true;
           }
         }

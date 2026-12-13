@@ -195,8 +195,7 @@ class SearchPrecision {
       final combinedTokens = _tokens('${t.title} ${t.artist}');
       final hasMatch = artistTokens.isEmpty ||
           artistTokens.any(combinedTokens.contains) ||
-          normalize(t.artist).contains(artistNorm) ||
-          isOfficialAudioArt(t.thumbnailUrl);
+          normalize(t.artist).contains(artistNorm) ;
       if (hasMatch) matched.add(t);
     }
 

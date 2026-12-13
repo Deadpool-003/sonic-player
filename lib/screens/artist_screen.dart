@@ -1,3 +1,4 @@
+import '../services/artist_catalog_service.dart';
 import 'package:flutter/material.dart';
 import '../models/track.dart';
 import '../services/audio_manager.dart';
