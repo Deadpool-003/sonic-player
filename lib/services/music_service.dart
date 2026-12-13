@@ -1,3 +1,4 @@
+import 'innertube_stream_client.dart';
 import 'search_precision.dart';
 import 'dart:async';
 import 'dart:convert';

@@ -1,3 +1,6 @@
+import 'package:url_launcher/url_launcher.dart';
+import 'package:file_picker/file_picker.dart';
+import 'dart:convert';
 import '../services/search_precision.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -24,6 +27,57 @@ class _PlaylistTransferScreenState extends State<PlaylistTransferScreen> {
   bool _isBusy = false;
   String? _statusText;
   double _importProgress = 0.0;
+
+  Future<void> _openExportify() async {
+    final uri = Uri.parse('https://exportify.net/');
+    try {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } catch (_) {}
+  }
+
+  Future<void> _importSpotifyCsvFile() async {
+    if (_isBusy) return;
+    try {
+      final picked = await FilePicker.pickFile(
+        type: FileType.custom,
+        allowedExtensions: const ['csv', 'txt'],
+      );
+      if (picked == null) return;
+
+      final bytes = await picked.readAsBytes();
+      final rawContent = utf8.decode(bytes, allowMalformed: true);
+      if (rawContent.trim().isEmpty) return;
+
+      final cleanName = picked.name
+          .replaceAll(RegExp(r'\.(csv|txt)$', caseSensitive: false), '')
+          .replaceAll('_', ' ')
+          .trim();
+
+      setState(() {
+        _listNameController.text =
+            cleanName.isEmpty ? 'Spotify Import' : cleanName;
+        _listBodyController.text = rawContent;
+        _tab = 1;
+      });
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              'Loaded "$cleanName" — tap Build Playlist to import all songs',
+            ),
+            duration: const Duration(seconds: 3),
+          ),
+        );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not read CSV file: $e')),
+      );
+    }
+  }
 
   @override
   void dispose() {
@@ -309,7 +363,56 @@ class _PlaylistTransferScreenState extends State<PlaylistTransferScreen> {
           'Paste any public or unlisted playlist link. YouTube Music & YouTube playlists import instantly with exact tracks.',
           style: p.body(12.5, color: p.textSecondary),
         ),
-        const SizedBox(height: 14),
+                  const SizedBox(height: 14),
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: p.box(
+              color: p.accent.withValues(alpha: 0.10),
+              radius: 14,
+              highlightBorder: true,
+              glass: true,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'SPOTIFY 100+ / 300+ SONGS (UNLIMITED)',
+                  style: p.label(10.5, color: p.accent),
+                ),
+                const SizedBox(height: 5),
+                Text(
+                  'Spotify caps public web links at 100 tracks. Export your playlist CSV on Exportify (10 sec) and pick the file here to import 300–2,000 songs.',
+                  style: p.body(12, color: p.textSecondary, height: 1.4),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: _openExportify,
+                        icon: Icon(Icons.open_in_new_rounded, size: 16, color: p.accent),
+                        label: Text('1. Exportify', style: p.label(11, color: p.accent)),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: p.accent,
+                          foregroundColor: Colors.black,
+                        ),
+                        onPressed: _isBusy ? null : _importSpotifyCsvFile,
+                        icon: const Icon(Icons.upload_file_rounded, size: 16),
+                        label: Text('2. Pick CSV', style: p.label(11, color: Colors.black)),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+
+const SizedBox(height: 14),
         Container(
           padding: const EdgeInsets.fromLTRB(14, 4, 6, 4),
           decoration: p.box(color: p.surface, radius: 14, glass: true),

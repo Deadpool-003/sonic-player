@@ -1,3 +1,5 @@
+import 'search_precision.dart';
+import 'innertube_stream_client.dart';
 import 'sonic_dj_engine.dart';
 import 'dart:async';
 import 'dart:io';
@@ -1486,15 +1488,37 @@ class AudioManager extends ChangeNotifier {
     if (_recoveringTrack) return false;
     _recoveringTrack = true;
     try {
-      final cleanQuery = '${failed.title} ${failed.artist} official audio';
-      final candidates = await musicService.searchTracks(cleanQuery);
-      for (final alt in candidates) {
-        if (alt.id == failed.id) continue;
-        if (currentIndex >= 0 && currentIndex < queue.length) {
-          queue[currentIndex] = alt;
-        }
-        await playTrack(alt, queue: queue);
+      // 1. Retry the exact same track ID using fresh ANDROID_VR InnerTube stream + headers
+      final direct = await InnerTubeStreamClient.resolveAudioStream(
+        failed.id,
+        forceRefresh: true,
+      );
+      if (direct != null) {
+        await player.setAudioSource(
+          AudioSource.uri(Uri.parse(direct.url), headers: direct.headers),
+        );
+        await player.play();
         return true;
+      }
+
+      // 2. If that exact ID is dead/blocked, find an official audio alternate ID
+      //    WITHOUT changing the original track's cover image, title, or artist
+      final candidates = await musicService.searchTracks(
+        '${failed.title} ${failed.artist} official audio',
+      );
+      final alt = SearchPrecision.pickOfficialAudioAlternate(failed, candidates);
+      if (alt != null) {
+        final altStream = await InnerTubeStreamClient.resolveAudioStream(
+          alt.id,
+          forceRefresh: true,
+        );
+        if (altStream != null) {
+          await player.setAudioSource(
+            AudioSource.uri(Uri.parse(altStream.url), headers: altStream.headers),
+          );
+          await player.play();
+          return true;
+        }
       }
     } catch (_) {
     } finally {
