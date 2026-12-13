@@ -765,7 +765,7 @@ class MusicService {
         final data = jsonDecode(res.body);
         final List<Track> tracks = [];
         _collectYouTubeWebVideos(data, tracks, lowerQuery);
-        if (tracks.isNotEmpty) return tracks;
+        if (tracks.isNotEmpty) return SearchPrecision.rankSearchResults(query, tracks);
       }
     } catch (e) {
       debugPrint('YT InnerTube search error: $e');
@@ -797,7 +797,7 @@ class MusicService {
         );
         if (tracks.length >= 20) break;
       }
-      return tracks;
+      return SearchPrecision.rankSearchResults(query, tracks);
     } catch (_) {
       return [];
     }
@@ -899,7 +899,7 @@ class MusicService {
 
   Future<List<Track>> searchTracks(String query) async {
     final res = await searchAll(query);
-    return res.tracks;
+    return SearchPrecision.rankSearchResults(query, res.tracks);
   }
 
   List<Track>? getCachedArtistTracks(String artistId) {
@@ -989,7 +989,7 @@ class MusicService {
     await for (final list in getArtistTracksStream(artist)) {
       latest = list;
     }
-    return latest;
+    return SearchPrecision.filterMusicOnly(latest);
   }
 
   AudioHeadBuffer? getCachedHead(String videoId) {

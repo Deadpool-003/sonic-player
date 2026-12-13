@@ -1228,6 +1228,22 @@ class AudioManager extends ChangeNotifier {
     List<Track>? queue,
     bool keepDjState = false,
   }) async {
+    // [SONIC_SAME_TRACK_GUARD]
+    if (!isPodcastMode &&
+        currentTrack?.id == track.id &&
+        player.playing &&
+        player.position > const Duration(seconds: 2)) {
+      return;
+    }
+    if (queue != null && queue.length > 1) {
+      final cleaned = SearchPrecision.filterMusicOnly(queue);
+      if (cleaned.isNotEmpty) {
+        queue = cleaned.any((t) => t.id == track.id)
+            ? cleaned
+            : [track, ...cleaned];
+      }
+    }
+
     persistCurrentPodcastPosition();
 
     final prevTrack = currentTrack;
@@ -1486,37 +1502,43 @@ class AudioManager extends ChangeNotifier {
 
   Future<bool> _tryRecoverWithMirrorTrack(Track failed) async {
     if (_recoveringTrack) return false;
+    if (player.playing ||
+        player.processingState == ProcessingState.buffering ||
+        player.processingState == ProcessingState.loading) {
+      return true;
+    }
     _recoveringTrack = true;
+    final resumePos = player.position;
+    final startPos = resumePos > const Duration(seconds: 2) ? resumePos : null;
     try {
-      // 1. Retry the exact same track ID using fresh ANDROID_VR InnerTube stream + headers
       final directUrl = await InnerTubeStreamClient.getPlayableUrl(
         failed.id,
         forceRefresh: true,
       );
-      if (directUrl != null) {
-        await player.setAudioSource(AudioSource.uri(Uri.parse(directUrl)));
+      if (directUrl != null && currentTrack?.id == failed.id) {
+        await player.setAudioSource(
+          AudioSource.uri(Uri.parse(directUrl)),
+          initialPosition: startPos,
+        );
         await player.play();
-      if (currentIndex >= 0 && currentIndex + 1 < queue.length) {
-        InnerTubeStreamClient.prefetchTrack(queue[currentIndex + 1].id);
-      }
         return true;
       }
 
-      // 2. If that exact ID is dead/blocked, find an official audio alternate ID
-      //    WITHOUT changing the original track's cover image, title, or artist
-      final candidates = await musicService.searchTracks(
-        '${failed.title} ${failed.artist} official audio',
-      );
-      final alt = SearchPrecision.pickOfficialAudioAlternate(failed, candidates);
-      if (alt != null) {
-        final altUrl = await InnerTubeStreamClient.getPlayableUrl(
-          alt.id,
-          forceRefresh: true,
+      if (startPos == null) {
+        final candidates = await musicService.searchTracks(
+          '${failed.title} ${failed.artist} official audio',
         );
-        if (altUrl != null) {
-          await player.setAudioSource(AudioSource.uri(Uri.parse(altUrl)));
-          await player.play();
-          return true;
+        final alt = SearchPrecision.pickOfficialAudioAlternate(failed, candidates);
+        if (alt != null && currentTrack?.id == failed.id) {
+          final altUrl = await InnerTubeStreamClient.getPlayableUrl(
+            alt.id,
+            forceRefresh: true,
+          );
+          if (altUrl != null) {
+            await player.setAudioSource(AudioSource.uri(Uri.parse(altUrl)));
+            await player.play();
+            return true;
+          }
         }
       }
     } catch (_) {
@@ -1529,7 +1551,6 @@ class AudioManager extends ChangeNotifier {
 
 void _setSilentOrDelayedError(String? message) {
     _errorGraceTimer?.cancel();
-    // Never expose raw Exception / No playable text to users
     if (lastError != null) {
       lastError = null;
       notifyListeners();
@@ -1543,16 +1564,16 @@ void _setSilentOrDelayedError(String? message) {
         message.toLowerCase().contains('stream');
 
     if (failed != null && !isPodcastMode && looksUnplayable && !_recoveringTrack) {
-      _errorGraceTimer = Timer(const Duration(milliseconds: 2500), () async {
+      final failedId = failed.id;
+      _errorGraceTimer = Timer(const Duration(seconds: 3), () async {
+        if (currentTrack?.id != failedId) return;
         if (player.playing ||
+            player.processingState == ProcessingState.ready ||
             player.processingState == ProcessingState.buffering ||
             player.processingState == ProcessingState.loading) {
           return;
         }
-        final recovered = await _tryRecoverWithMirrorTrack(failed);
-        if (!recovered && !player.playing && hasNext) {
-          playNext();
-        }
+        await _tryRecoverWithMirrorTrack(failed);
       });
     }
   }

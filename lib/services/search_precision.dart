@@ -21,20 +21,30 @@ class SearchPrecision {
     'urdu', 'korean', 'japanese', 'spanish', 'french', 'english',
   ];
 
-  static const List<String> _noiseKeywords = [
-    'jukebox', 'nonstop', 'non-stop', 'mashup', '1 hour', '1hour',
+  static const List<String> _hardInterviewKeywords = [
     'interview', 'conversation', 'in conversation', 'exclusive chat',
     'chat with', 'talk show', 'roundtable', 'podcast', 'press meet',
     'press conference', 'audio launch', 'trailer launch', 'teaser launch',
     'success meet', 'q&a', 'rapid fire', 'funny moments', 'speech',
-    'trailer', 'teaser', 'promo', 'glimpse', 'making of',
-    'behind the scenes', 'bts', 'vlog', 'review', 'explained',
-    'reaction', 'whatsapp status', 'status video', 'ringtone',
-    'caller tune', 'callertune', 'bgm edit', 'fan made', 'editz',
-    'karaoke', 'piano tutorial', 'guitar lesson', 'full movie',
-    '#shorts', 'shorts', 'slowed', 'reverb', '8d audio', 'sped up',
-    'chipmunk', 'bass boosted', 'lofi flip', 'concert',
-    'live performance', 'unplugged cover', 'cover by',
+    'unplugged special', 'special interview', 'full interview', 'exclusive',
+    'behind the scenes', 'making of', 'vlog', 'review', 'explained',
+    'reaction', 'trailer', 'teaser', 'promo', 'glimpse',
+    'whatsapp status', 'status video', 'ringtone', 'caller tune',
+    'callertune', 'bgm edit', 'fan made', 'editz', 'karaoke',
+    'piano tutorial', 'guitar lesson', 'full movie', '#shorts', 'shorts',
+    'jukebox', 'nonstop', 'non-stop', '1 hour', '1hour',
+    'slowed', 'reverb', '8d audio', 'sped up', 'chipmunk', 'bass boosted',
+    'concert', 'live performance', 'unplugged cover', 'cover by',
+  ];
+
+  static const List<String> _videoUploadKeywords = [
+    'official video', 'video song', 'full video', 'music video',
+    '4k video', 'hd video', 'lyrical video', 'lyric video',
+    'full video song', 'video |', '| video',
+  ];
+
+  static const List<String> _blockedArtistsExact = [
+    'episode', 'podcast', 'video', 'shorts', 'interview', 'unknown',
   ];
 
   static const List<String> _blockedChannels = [
@@ -43,7 +53,7 @@ class SearchPrecision {
     'mashable', 'sun tv', 'vijay television', 'zee tamil', 'kalaignar',
     'puthiya thalaimurai', 'polimer', 'news', 'talkies', 'media',
     'flick', 'status', 'ringtone', 'editz', 'edits', 'bgm', 'clips',
-    'shorts', 'troll', 'memes', 'fan club', 'fanclub', 'fc',
+    'shorts', 'troll', 'memes', 'fan club', 'fanclub', 'podcast', 'episode',
   ];
 
   static final List<RegExp> _scriptPatterns = [
@@ -89,9 +99,7 @@ class SearchPrecision {
     final low = text.toLowerCase();
     final found = <String>{};
     for (final lang in _languageKeywords) {
-      if (RegExp(r'\b' + lang + r'\b').hasMatch(low)) {
-        found.add(lang);
-      }
+      if (RegExp(r'\b' + lang + r'\b').hasMatch(low)) found.add(lang);
     }
     return found;
   }
@@ -103,23 +111,35 @@ class SearchPrecision {
     return null;
   }
 
+  static bool isOfficialAudioArt(String thumbUrl) {
+    return thumbUrl.contains('lh3.googleusercontent.com') ||
+        thumbUrl.contains('music.youtube.com');
+  }
+
+  static bool isVideoUpload(Track t) {
+    final titleLow = t.title.toLowerCase();
+    for (final kw in _videoUploadKeywords) {
+      if (titleLow.contains(kw)) return true;
+    }
+    return false;
+  }
+
   static bool isBlockedChannel(String artistOrChannel, {String query = ''}) {
     final ch = artistOrChannel.toLowerCase().trim();
     final q = query.toLowerCase();
+    if (_blockedArtistsExact.contains(ch)) return true;
+    if (ch.startsWith('episode') || ch.startsWith('podcast')) return true;
     if (ch.contains('- topic') || ch.contains('vevo')) return false;
     for (final bad in _blockedChannels) {
-      if (!q.contains(bad) && ch.contains(bad)) {
-        return true;
-      }
+      if (!q.contains(bad) && ch.contains(bad)) return true;
     }
-    // Reject obvious fan upload handles with underscores + trailing digits (e.g., South_Flick_07)
     if (RegExp(r'_[a-z0-9]*\d{2,}$').hasMatch(ch)) return true;
     return false;
   }
 
   static bool isInterviewOrJunk(Track t, {String query = ''}) {
-    final titleLow = t.title.toLowerCase();
-    final artistLow = t.artist.toLowerCase();
+    final titleLow = t.title.toLowerCase().trim();
+    final artistLow = t.artist.toLowerCase().trim();
     final qLow = query.toLowerCase();
     final sec = t.duration.inSeconds;
 
@@ -132,16 +152,20 @@ class SearchPrecision {
     }
     if (isBlockedChannel(artistLow, query: qLow)) return true;
 
-    for (final bad in _noiseKeywords) {
+    if ((titleLow.startsWith('"') || titleLow.startsWith('“')) &&
+        !isOfficialAudioArt(t.thumbnailUrl)) {
+      return true;
+    }
+
+    for (final bad in _hardInterviewKeywords) {
       if (!qLow.contains(bad) &&
           (titleLow.contains(bad) || artistLow.contains(bad))) {
         return true;
       }
     }
 
-    // Reject YouTube conversation titles like "Artist talks about...", "Episode 12", "Full Interview"
     if (RegExp(
-      r'\b(talks about|opens up|reacts to|reveals|shares|breaks silence|episode\s*\d+|ep\.?\s*\d+|part\s*\d+\s*interview)\b',
+      r'\b(talks about|opens up|reacts to|reveals|shares|breaks silence|episode\s*\d*|ep\.?\s*\d+|part\s*\d+\s*interview|unplugged)\b',
       caseSensitive: false,
     ).hasMatch(titleLow)) {
       return true;
@@ -149,45 +173,36 @@ class SearchPrecision {
     return false;
   }
 
-  /// Strictly filters an Artist page so ONLY real songs appear (zero interviews/conversations)
+  static List<Track> filterMusicOnly(List<Track> raw, {String query = ''}) {
+    if (raw.isEmpty) return const [];
+    final nonJunk = raw.where((t) => !isInterviewOrJunk(t, query: query)).toList();
+    if (nonJunk.isEmpty) return const [];
+
+    final pureAudio = nonJunk.where((t) => !isVideoUpload(t)).toList();
+    return pureAudio.isNotEmpty ? pureAudio : nonJunk;
+  }
+
   static List<Track> filterArtistTracks(String artistName, List<Track> raw) {
-    if (raw.isEmpty) return raw;
+    if (raw.isEmpty) return const [];
+    final clean = filterMusicOnly(raw, query: artistName);
+    if (clean.isEmpty) return const [];
+
     final artistNorm = normalize(artistName);
     final artistTokens = _tokens(artistName);
 
-    final filtered = <Track>[];
-    for (final t in raw) {
-      if (isInterviewOrJunk(t, query: artistName)) continue;
-
+    final matched = <Track>[];
+    for (final t in clean) {
       final combinedTokens = _tokens('${t.title} ${t.artist}');
-      final artistLow = t.artist.toLowerCase();
-      final isOfficialTopic = artistLow.contains('- topic') ||
-          artistLow.contains('vevo') ||
-          artistLow.contains('music') ||
-          artistLow.contains('records') ||
-          artistLow.contains('sony') ||
-          artistLow.contains('t-series') ||
-          artistLow.contains('think music') ||
-          artistLow.contains('saregama') ||
-          artistLow.contains('aditya') ||
-          artistLow.contains('lahari') ||
-          artistLow.contains('tips') ||
-          artistLow.contains('zee') ||
-          artistLow.contains('yrf') ||
-          artistLow.contains('junglee');
-
-      final hasArtistMatch = artistTokens.isEmpty ||
+      final hasMatch = artistTokens.isEmpty ||
           artistTokens.any(combinedTokens.contains) ||
-          normalize(t.artist).contains(artistNorm);
-
-      if (!hasArtistMatch && !isOfficialTopic) continue;
-      filtered.add(t);
+          normalize(t.artist).contains(artistNorm) ||
+          isOfficialAudioArt(t.thumbnailUrl);
+      if (hasMatch) matched.add(t);
     }
 
-    return rankSearchResults(artistName, filtered);
+    return rankSearchResults(artistName, matched.isNotEmpty ? matched : clean);
   }
 
-  /// Finds a strictly verified alternate video ID for stream fallback (never fan ringtones)
   static Track? pickOfficialAudioAlternate(
     Track original,
     List<Track> candidates,
@@ -207,28 +222,22 @@ class SearchPrecision {
   }
 
   static List<Track> rankSearchResults(String query, List<Track> raw) {
-    if (raw.isEmpty) return raw;
+    if (raw.isEmpty) return const [];
     final qLow = query.toLowerCase().trim();
     final qNorm = normalize(query);
     final qTokens = _tokens(query);
-    final allowLong = qLow.contains('jukebox') ||
-        qLow.contains('mix') ||
-        qLow.contains('mashup') ||
-        qLow.contains('medley') ||
-        qLow.contains('full album');
+    final wantsVideo = qLow.contains('video');
 
     final scored = <(Track, double)>[];
 
     for (final t in raw) {
+      if (isInterviewOrJunk(t, query: query)) continue;
+
       final titleLow = t.title.toLowerCase();
       final artistLow = t.artist.toLowerCase();
       final titleNorm = normalize(t.title);
       final combinedTokens = _tokens('$titleLow $artistLow');
-
       final sec = t.duration.inSeconds;
-      if (sec > 0 && sec < 40 && !qLow.contains('short')) continue;
-      if (!allowLong && sec > 600) continue;
-      if (isInterviewOrJunk(t, query: query)) continue;
 
       double score = 0;
       if (titleNorm == qNorm && qNorm.isNotEmpty) {
@@ -245,37 +254,43 @@ class SearchPrecision {
         if (matched == qTokens.length) score += 45;
       }
 
-      if (artistLow.contains('- topic') || artistLow.contains('vevo')) {
-        score += 42;
-      }
-      if (titleLow.contains('official audio') ||
-          titleLow.contains('official music video') ||
-          titleLow.contains('official lyric')) {
-        score += 24;
-      }
+      if (isOfficialAudioArt(t.thumbnailUrl)) score += 75;
+      if (artistLow.contains('- topic')) score += 50;
+      if (titleLow.contains('official audio')) score += 30;
       if (sec >= 110 && sec <= 420) score += 12;
 
+      if (!wantsVideo && isVideoUpload(t)) score -= 95;
       if (!qLow.contains('cover') && RegExp(r'\bcover\b').hasMatch(titleLow)) {
-        score -= 45;
+        score -= 55;
       }
       if (!qLow.contains('remix') && RegExp(r'\bremix\b').hasMatch(titleLow)) {
-        score -= 30;
+        score -= 35;
       }
       if (!qLow.contains('live') && RegExp(r'\blive\b').hasMatch(titleLow)) {
-        score -= 22;
+        score -= 30;
       }
-      if (t.title.length > 75) score -= 12;
+      if (t.title.length > 75) score -= 14;
 
       scored.add((t, score));
     }
 
-    if (scored.isEmpty) return raw;
+    if (scored.isEmpty) return const [];
     scored.sort((a, b) => b.$2.compareTo(a.$2));
+
+    final hasCleanAudio = scored.any(
+      (e) => !isVideoUpload(e.$1) || isOfficialAudioArt(e.$1.thumbnailUrl),
+    );
 
     final seenKeys = <String>{};
     final deduped = <Track>[];
     for (final entry in scored) {
       final t = entry.$1;
+      if (!wantsVideo &&
+          hasCleanAudio &&
+          isVideoUpload(t) &&
+          !isOfficialAudioArt(t.thumbnailUrl)) {
+        continue;
+      }
       final normTitle = normalize(t.title);
       final primaryArtist = normalize(
         t.artist
@@ -312,12 +327,12 @@ class SearchPrecision {
     double bestScore = -1e9;
 
     for (final cand in candidates) {
+      if (isInterviewOrJunk(cand, query: srcCombined)) continue;
+
       final candTitleLow = cand.title.toLowerCase();
       final candArtistLow = cand.artist.toLowerCase();
       final candCombined = '${cand.title} ${cand.artist}';
       final candLow = candCombined.toLowerCase();
-
-      if (isInterviewOrJunk(cand, query: srcCombined)) continue;
 
       if (!srcLow.contains('dubbed') && candLow.contains('dubbed')) continue;
       final verMatch = RegExp(
@@ -325,9 +340,7 @@ class SearchPrecision {
       ).firstMatch(candTitleLow);
       if (verMatch != null) {
         final verLang = verMatch.group(1)!;
-        if (!srcLangs.contains(verLang) && !srcLow.contains('version')) {
-          continue;
-        }
+        if (!srcLangs.contains(verLang) && !srcLow.contains('version')) continue;
       }
 
       final candLangs = _extractLanguages(candTitleLow);
@@ -374,10 +387,10 @@ class SearchPrecision {
       final sec = cand.duration.inSeconds;
       double score = titleRatio * 100 + artistRatio * 65;
       if (candTitleNorm == srcTitleNorm) score += 50;
-      if (candArtistLow.contains('- topic') || candArtistLow.contains('vevo')) {
-        score += 28;
-      }
-      if (candTitleLow.contains('official audio')) score += 20;
+      if (isOfficialAudioArt(cand.thumbnailUrl)) score += 60;
+      if (candArtistLow.contains('- topic')) score += 35;
+      if (candTitleLow.contains('official audio')) score += 25;
+      if (isVideoUpload(cand)) score -= 60;
 
       if (expectedDuration != null &&
           expectedDuration.inSeconds > 30 &&
@@ -402,8 +415,6 @@ class SearchPrecision {
     return bestTrack;
   }
 
-  /// Attempts Spotify paginated API if token available; note Spotify restricts anonymous
-  /// web tokens in 2026 so playlists >100 songs should use the CSV File Import button.
   static Future<List<ImportedTrackSeed>> fetchAllSpotifyPlaylistTracks(
     String playlistUrlOrId,
   ) async {

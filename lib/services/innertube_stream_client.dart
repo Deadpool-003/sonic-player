@@ -25,15 +25,13 @@ class ResolvedAudioStream {
   });
 }
 
-/// Fast-Start, Instant-Seek, Zero-Pause YouTube Audio Proxy
 class InnerTubeStreamClient {
   static final http.Client _http = http.Client();
   static final Map<String, ({ResolvedAudioStream stream, DateTime expiresAt})>
       _cache = {};
 
-  // 1 MB aligned block cache (max 24 MB in RAM) for instant seeking & gapless playback
-  static const int _blockSize = 1024 * 1024;
-  static const int _maxCachedBlocks = 24;
+  static const int _blockSize = 512 * 1024;
+  static const int _maxCachedBlocks = 48;
   static final LinkedHashMap<String, Uint8List> _blockCache = LinkedHashMap();
   static final Map<String, Future<Uint8List?>> _inFlightPrefetch = {};
 
@@ -58,7 +56,6 @@ class InnerTubeStreamClient {
     _blockCache.removeWhere((k, _) => k.startsWith('$clean:'));
   }
 
-  /// Warms up stream URL + first 1 MB block in background so Next track starts instantly
   static Future<void> prefetchTrack(String videoId) async {
     final clean = videoId.trim();
     if (clean.isEmpty) return;
@@ -66,6 +63,7 @@ class InnerTubeStreamClient {
       final stream = await resolveAudioStream(clean);
       if (stream == null || stream.isHls || stream.contentLength <= 0) return;
       _triggerBlockPrefetch(clean, stream, 0);
+      _triggerBlockPrefetch(clean, stream, 1);
     } catch (_) {}
   }
 
@@ -85,9 +83,9 @@ class InnerTubeStreamClient {
     final port = _proxyPort;
     if (port == null) return stream.url;
 
-    // Immediately warm block 0 while ExoPlayer prepares the audio source
     if (stream.contentLength > 0) {
       _triggerBlockPrefetch(clean, stream, 0);
+      _triggerBlockPrefetch(clean, stream, 1);
     }
 
     final nonce = DateTime.now().millisecondsSinceEpoch;
@@ -105,7 +103,7 @@ class InnerTubeStreamClient {
   static Uint8List? _getCachedBlock(String key) {
     final hit = _blockCache.remove(key);
     if (hit != null) {
-      _blockCache[key] = hit; // Refresh LRU order
+      _blockCache[key] = hit;
     }
     return hit;
   }
@@ -134,14 +132,17 @@ class InnerTubeStreamClient {
     }
 
     final blockEnd = min(blockStart + _blockSize - 1, stream.contentLength - 1);
-    final future = _downloadBlockToRam(
+    final future = _downloadRangeToRam(
       videoId: videoId,
       stream: stream,
-      blockStart: blockStart,
-      blockEnd: blockEnd,
+      start: blockStart,
+      end: blockEnd,
     ).then((bytes) {
-      if (bytes != null) _putCachedBlock(key, bytes);
-      return bytes;
+      if (bytes != null && bytes.length == (blockEnd - blockStart + 1)) {
+        _putCachedBlock(key, bytes);
+        return bytes;
+      }
+      return null;
     }).whenComplete(() {
       _inFlightPrefetch.remove(key);
     });
@@ -149,24 +150,31 @@ class InnerTubeStreamClient {
     _inFlightPrefetch[key] = future;
   }
 
-  static Future<Uint8List?> _downloadBlockToRam({
+  static Future<Uint8List?> _downloadRangeToRam({
     required String videoId,
     required ResolvedAudioStream stream,
-    required int blockStart,
-    required int blockEnd,
+    required int start,
+    required int end,
   }) async {
     var active = stream;
-    for (int attempt = 0; attempt < 3; attempt++) {
+    final expectedLen = end - start + 1;
+    final builder = BytesBuilder(copy: false);
+    int cursor = start;
+
+    for (int attempt = 0; attempt < 4 && cursor <= end; attempt++) {
       try {
         final req = http.Request('GET', Uri.parse(active.url));
         req.headers.addAll(active.headers);
-        req.headers['Range'] = 'bytes=$blockStart-$blockEnd';
+        req.headers['Range'] = 'bytes=$cursor-$end';
 
-        final resp = await _http.send(req).timeout(const Duration(seconds: 12));
+        final resp = await _http.send(req).timeout(const Duration(seconds: 15));
         if (resp.statusCode == 403 || resp.statusCode == 410) {
           final refreshed =
               await resolveAudioStream(videoId, forceRefresh: true);
-          if (refreshed == null) return null;
+          if (refreshed == null ||
+              refreshed.contentLength != stream.contentLength) {
+            return null;
+          }
           active = refreshed;
           continue;
         }
@@ -175,17 +183,26 @@ class InnerTubeStreamClient {
           continue;
         }
 
-        final builder = BytesBuilder(copy: false);
-        await for (final chunk in resp.stream) {
-          builder.add(chunk);
+        await for (final chunk
+            in resp.stream.timeout(const Duration(seconds: 15))) {
+          final remaining = end - cursor + 1;
+          if (remaining <= 0) break;
+          if (chunk.length <= remaining) {
+            builder.add(chunk);
+            cursor += chunk.length;
+          } else {
+            builder.add(chunk.sublist(0, remaining));
+            cursor += remaining;
+            break;
+          }
         }
-        final data = builder.takeBytes();
-        if (data.isNotEmpty) return data;
       } catch (_) {
         await Future<void>.delayed(Duration(milliseconds: 250 * (attempt + 1)));
       }
     }
-    return null;
+
+    final bytes = builder.takeBytes();
+    return bytes.length == expectedLen ? bytes : null;
   }
 
   static Future<void> _handleProxyRequest(HttpRequest request) async {
@@ -200,38 +217,17 @@ class InnerTubeStreamClient {
       final videoId = Uri.decodeComponent(segs[1]);
       var stream = await resolveAudioStream(videoId);
       stream ??= await resolveAudioStream(videoId, forceRefresh: true);
-      if (stream == null) {
+      if (stream == null || stream.contentLength <= 0) {
         request.response.statusCode = HttpStatus.badGateway;
         await request.response.close();
         return;
-      }
-
-      // Ensure total contentLength is known once (only if JSON omitted it)
-      if (stream.contentLength <= 0) {
-        final probed = await _probeStream(
-          stream.url,
-          stream.headers,
-          fallbackMime: stream.mimeType,
-        );
-        if (probed != null && probed.contentLength > 0) {
-          stream = _save(
-            videoId,
-            ResolvedAudioStream(
-              url: stream.url,
-              headers: stream.headers,
-              clientUsed: stream.clientUsed,
-              mimeType: probed.mimeType,
-              contentLength: probed.contentLength,
-            ),
-          );
-        }
       }
 
       final total = stream.contentLength;
       final rangeHeader = request.headers.value(HttpHeaders.rangeHeader);
 
       int start = 0;
-      int end = total > 0 ? total - 1 : -1;
+      int end = total - 1;
       bool isRange = false;
 
       if (rangeHeader != null && rangeHeader.startsWith('bytes=')) {
@@ -241,12 +237,12 @@ class InnerTubeStreamClient {
         if (parts.length > 1 && parts[1].trim().isNotEmpty) {
           final parsedEnd = int.tryParse(parts[1].trim());
           if (parsedEnd != null) {
-            end = total > 0 ? min(parsedEnd, total - 1) : parsedEnd;
+            end = min(parsedEnd, total - 1);
           }
         }
       }
 
-      if (total > 0 && start >= total) {
+      if (start < 0 || start >= total || end < start) {
         request.response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
         request.response.headers.set('Content-Range', 'bytes */$total');
         await request.response.close();
@@ -255,17 +251,12 @@ class InnerTubeStreamClient {
 
       final res = request.response;
       res.bufferOutput = false;
-      res.statusCode =
-          (isRange && total > 0) ? HttpStatus.partialContent : HttpStatus.ok;
+      res.statusCode = isRange ? HttpStatus.partialContent : HttpStatus.ok;
       res.headers.set(HttpHeaders.contentTypeHeader, stream.mimeType);
       res.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
-
-      if (total > 0) {
-        final length = end - start + 1;
-        res.headers.set(HttpHeaders.contentLengthHeader, length.toString());
-        if (isRange) {
-          res.headers.set('Content-Range', 'bytes $start-$end/$total');
-        }
+      res.headers.set(HttpHeaders.contentLengthHeader, '${end - start + 1}');
+      if (isRange) {
+        res.headers.set('Content-Range', 'bytes $start-$end/$total');
       }
 
       if (request.method == 'HEAD') {
@@ -273,15 +264,6 @@ class InnerTubeStreamClient {
         return;
       }
 
-      if (total <= 0) {
-        await _streamUncachedFallback(videoId, stream, start, res);
-        try {
-          await res.close();
-        } catch (_) {}
-        return;
-      }
-
-      // Serve requested range block-by-block from RAM cache or live streaming pass-through
       int cursor = start;
       var activeStream = stream;
 
@@ -289,84 +271,77 @@ class InnerTubeStreamClient {
         final blockIdx = cursor ~/ _blockSize;
         final blockStart = blockIdx * _blockSize;
         final blockEnd = min(blockStart + _blockSize - 1, total - 1);
+        final targetEnd = min(end, blockEnd);
         final key = '$videoId:$blockIdx';
 
-        final sliceStart = cursor - blockStart;
-        final sliceEndExclusive = min(end, blockEnd) - blockStart + 1;
-
-        // 1. Instant hit from RAM cache
         Uint8List? block = _getCachedBlock(key);
         if (block == null && _inFlightPrefetch.containsKey(key)) {
           block = await _inFlightPrefetch[key];
         }
 
-        if (block != null && sliceStart < block.length) {
-          final safeEnd = min(sliceEndExclusive, block.length);
-          try {
-            res.add(Uint8List.sublistView(block, sliceStart, safeEnd));
-            await res.flush();
-          } catch (_) {
-            // Client closed socket (seek/skip)
-            return;
+        if (block != null) {
+          final sliceStart = cursor - blockStart;
+          final sliceEnd = targetEnd - blockStart + 1;
+          if (sliceStart >= 0 && sliceEnd <= block.length) {
+            try {
+              res.add(Uint8List.sublistView(block, sliceStart, sliceEnd));
+              await res.flush();
+            } catch (_) {
+              return;
+            }
+            cursor = targetEnd + 1;
+            _triggerBlockPrefetch(videoId, activeStream, blockIdx + 1);
+            _triggerBlockPrefetch(videoId, activeStream, blockIdx + 2);
+            continue;
           }
-          // Keep next 1 MB (~60s) warm in RAM ahead of playback
-          _triggerBlockPrefetch(videoId, activeStream, blockIdx + 1);
-          cursor += (safeEnd - sliceStart);
-          continue;
         }
 
-        // 2. Cache miss (e.g., seek to new position): stream bytes directly to ExoPlayer
-        //    as they arrive on the wire while populating the RAM cache simultaneously.
-        bool servedBlock = false;
-        for (int attempt = 0; attempt < 3 && !servedBlock; attempt++) {
+        final canCacheFullBlock = (cursor == blockStart && targetEnd == blockEnd);
+        final cacheBuilder = canCacheFullBlock ? BytesBuilder(copy: false) : null;
+        int failedAttempts = 0;
+
+        while (cursor <= targetEnd && failedAttempts < 4) {
           try {
             final req = http.Request('GET', Uri.parse(activeStream.url));
             req.headers.addAll(activeStream.headers);
-            req.headers['Range'] = 'bytes=$blockStart-$blockEnd';
+            req.headers['Range'] = 'bytes=$cursor-$targetEnd';
 
             final upstream =
-                await _http.send(req).timeout(const Duration(seconds: 12));
+                await _http.send(req).timeout(const Duration(seconds: 15));
 
             if (upstream.statusCode == 403 || upstream.statusCode == 410) {
+              failedAttempts++;
               final refreshed =
                   await resolveAudioStream(videoId, forceRefresh: true);
-              if (refreshed == null) break;
+              if (refreshed == null || refreshed.contentLength != total) {
+                break;
+              }
               activeStream = refreshed;
               continue;
             }
             if (upstream.statusCode != 200 && upstream.statusCode != 206) {
+              failedAttempts++;
               await Future<void>.delayed(
-                Duration(milliseconds: 200 * (attempt + 1)),
+                Duration(milliseconds: 250 * failedAttempts),
               );
               continue;
             }
 
-            final blockBuilder = BytesBuilder(copy: false);
-            int blockOffset = 0;
+            await for (final chunk
+                in upstream.stream.timeout(const Duration(seconds: 15))) {
+              final remaining = targetEnd - cursor + 1;
+              if (remaining <= 0) break;
+              final toWrite = chunk.length <= remaining
+                  ? chunk
+                  : chunk.sublist(0, remaining);
 
-            await for (final chunk in upstream.stream) {
-              blockBuilder.add(chunk);
-              final chunkStart = blockOffset;
-              final chunkEnd = blockOffset + chunk.length;
-              blockOffset = chunkEnd;
-
-              final writeFrom = max(chunkStart, sliceStart);
-              final writeTo = min(chunkEnd, sliceEndExclusive);
-              if (writeTo > writeFrom) {
-                final relStart = writeFrom - chunkStart;
-                final relEnd = writeTo - chunkStart;
-                try {
-                  res.add(
-                    relStart == 0 && relEnd == chunk.length
-                        ? chunk
-                        : chunk.sublist(relStart, relEnd),
-                  );
-                } catch (_) {
-                  // ExoPlayer cancelled socket during seek
-                  return;
-                }
-                cursor += (writeTo - writeFrom);
+              try {
+                res.add(toWrite);
+              } catch (_) {
+                return;
               }
+              cacheBuilder?.add(toWrite);
+              cursor += toWrite.length;
             }
 
             try {
@@ -374,21 +349,24 @@ class InnerTubeStreamClient {
             } catch (_) {
               return;
             }
-
-            final fullBlock = blockBuilder.takeBytes();
-            if (fullBlock.isNotEmpty) {
-              _putCachedBlock(key, fullBlock);
-              servedBlock = true;
-              _triggerBlockPrefetch(videoId, activeStream, blockIdx + 1);
-            }
           } catch (_) {
+            failedAttempts++;
             await Future<void>.delayed(
-              Duration(milliseconds: 250 * (attempt + 1)),
+              Duration(milliseconds: 250 * failedAttempts),
             );
           }
         }
 
-        if (!servedBlock) break;
+        if (cursor <= targetEnd) break;
+
+        if (cacheBuilder != null) {
+          final full = cacheBuilder.takeBytes();
+          if (full.length == (blockEnd - blockStart + 1)) {
+            _putCachedBlock(key, full);
+          }
+        }
+        _triggerBlockPrefetch(videoId, activeStream, blockIdx + 1);
+        _triggerBlockPrefetch(videoId, activeStream, blockIdx + 2);
       }
 
       try {
@@ -398,45 +376,6 @@ class InnerTubeStreamClient {
       try {
         await request.response.close();
       } catch (_) {}
-    }
-  }
-
-  static Future<void> _streamUncachedFallback(
-    String videoId,
-    ResolvedAudioStream stream,
-    int start,
-    HttpResponse res,
-  ) async {
-    int cursor = start;
-    var active = stream;
-    while (true) {
-      final chunkEnd = cursor + _blockSize - 1;
-      final req = http.Request('GET', Uri.parse(active.url));
-      req.headers.addAll(active.headers);
-      req.headers['Range'] = 'bytes=$cursor-$chunkEnd';
-
-      final upstream =
-          await _http.send(req).timeout(const Duration(seconds: 12));
-      if (upstream.statusCode != 200 && upstream.statusCode != 206) {
-        invalidate(videoId);
-        break;
-      }
-      int received = 0;
-      await for (final data in upstream.stream) {
-        try {
-          res.add(data);
-        } catch (_) {
-          return;
-        }
-        received += data.length;
-      }
-      try {
-        await res.flush();
-      } catch (_) {
-        return;
-      }
-      if (received == 0 || upstream.statusCode == 200) break;
-      cursor += received;
     }
   }
 
@@ -454,14 +393,12 @@ class InnerTubeStreamClient {
       }
     }
 
-    // 1. Primary: VISIONOS 1.02 (fast-start: skips blocking pre-probe when length is in JSON)
     final vision = await _fetchFromInnerTube(
       videoId: cleanId,
       clientTag: 'VISIONOS',
       clientIdHeader: '101',
       clientVersion: '1.02',
       userAgent: _visionOsUa,
-      skipProbeIfKnownLength: !forceRefresh,
       clientContext: const {
         'clientName': 'VISIONOS',
         'clientVersion': '1.02',
@@ -475,14 +412,12 @@ class InnerTubeStreamClient {
     );
     if (vision != null) return _save(cleanId, vision);
 
-    // 2. Fallback: TVHTML5
     final tv = await _fetchFromInnerTube(
       videoId: cleanId,
       clientTag: 'TVHTML5',
       clientIdHeader: '7',
       clientVersion: '7.20260707.07.00',
       userAgent: _tvUa,
-      skipProbeIfKnownLength: false,
       clientContext: const {
         'clientName': 'TVHTML5',
         'clientVersion': '7.20260707.07.00',
@@ -492,14 +427,12 @@ class InnerTubeStreamClient {
     );
     if (tv != null) return _save(cleanId, tv);
 
-    // 3. Fallback: ANDROID_VR (muxed format 18 + adaptive)
     final vr = await _fetchFromInnerTube(
       videoId: cleanId,
       clientTag: 'ANDROID_VR',
       clientIdHeader: '28',
       clientVersion: '1.65.10',
       userAgent: _vrUa,
-      skipProbeIfKnownLength: false,
       clientContext: const {
         'clientName': 'ANDROID_VR',
         'clientVersion': '1.65.10',
@@ -514,14 +447,12 @@ class InnerTubeStreamClient {
     );
     if (vr != null) return _save(cleanId, vr);
 
-    // 4. Fallback: IOS (HLS + adaptive)
     final ios = await _fetchFromInnerTube(
       videoId: cleanId,
       clientTag: 'IOS',
       clientIdHeader: '5',
       clientVersion: '20.11.6',
       userAgent: _iosUa,
-      skipProbeIfKnownLength: false,
       clientContext: const {
         'clientName': 'IOS',
         'clientVersion': '20.11.6',
@@ -535,7 +466,6 @@ class InnerTubeStreamClient {
     );
     if (ios != null) return _save(cleanId, ios);
 
-    // 5. Final fallback: youtube_explode_dart 3.1.0
     final yt = YoutubeExplode();
     try {
       final manifest = await yt.videos.streams
@@ -553,7 +483,7 @@ class InnerTubeStreamClient {
         final url = info.url.toString();
         final probe =
             await _probeStream(url, hdrs, knownLen: info.size.totalBytes);
-        if (probe != null) {
+        if (probe != null && probe.contentLength > 0) {
           return _save(
             cleanId,
             ResolvedAudioStream(
@@ -588,7 +518,6 @@ class InnerTubeStreamClient {
     required String clientIdHeader,
     required String clientVersion,
     required String userAgent,
-    required bool skipProbeIfKnownLength,
     required Map<String, dynamic> clientContext,
   }) async {
     try {
@@ -618,9 +547,7 @@ class InnerTubeStreamClient {
       if (data is! Map) return null;
 
       final playability = data['playabilityStatus'];
-      if (playability is Map && playability['status'] != 'OK') {
-        return null;
-      }
+      if (playability is Map && playability['status'] != 'OK') return null;
 
       final streaming = data['streamingData'];
       if (streaming is! Map) return null;
@@ -638,7 +565,6 @@ class InnerTubeStreamClient {
         }
       }
 
-      // Prefer M4A/AAC (itag 140) for universal ExoPlayer hardware decoding & fast seeking
       audioFormats.sort((a, b) {
         final aMp4 = (a['mimeType'] as String? ?? '').contains('audio/mp4') ? 1 : 0;
         final bMp4 = (b['mimeType'] as String? ?? '').contains('audio/mp4') ? 1 : 0;
@@ -653,24 +579,13 @@ class InnerTubeStreamClient {
         final knownLen = int.tryParse('${f['contentLength'] ?? ''}') ?? 0;
         final rawMime =
             (f['mimeType'] as String? ?? 'audio/mp4').split(';').first.trim();
-
-        if (skipProbeIfKnownLength && knownLen > 0) {
-          return ResolvedAudioStream(
-            url: url,
-            headers: headers,
-            clientUsed: clientTag,
-            mimeType: rawMime.isEmpty ? 'audio/mp4' : rawMime,
-            contentLength: knownLen,
-          );
-        }
-
         final probe = await _probeStream(
           url,
           headers,
           knownLen: knownLen,
           fallbackMime: rawMime,
         );
-        if (probe != null) {
+        if (probe != null && probe.contentLength > 0) {
           return ResolvedAudioStream(
             url: url,
             headers: headers,
@@ -693,7 +608,7 @@ class InnerTubeStreamClient {
           knownLen: knownLen,
           fallbackMime: rawMime,
         );
-        if (probe != null) {
+        if (probe != null && probe.contentLength > 0) {
           return ResolvedAudioStream(
             url: url,
             headers: headers,
@@ -734,10 +649,7 @@ class InnerTubeStreamClient {
       final res = await _http
           .get(
             Uri.parse(url),
-            headers: {
-              ...headers,
-              'Range': 'bytes=0-1023',
-            },
+            headers: {...headers, 'Range': 'bytes=0-1023'},
           )
           .timeout(const Duration(seconds: 6));
 
