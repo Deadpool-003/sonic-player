@@ -1,3 +1,4 @@
+import 'dart:async';
 import '../services/artist_catalog_service.dart';
 import 'package:flutter/material.dart';
 import '../models/track.dart';
@@ -20,6 +21,7 @@ class ArtistScreen extends StatefulWidget {
 class _ArtistScreenState extends State<ArtistScreen> {
   List<Track> _tracks = [];
   bool _loading = true;
+  StreamSubscription<List<Track>>? _catalogSub;
 
   @override
   void initState() {
@@ -27,24 +29,62 @@ class _ArtistScreenState extends State<ArtistScreen> {
     _loadArtistTracks();
   }
 
+  @override
+  void dispose() {
+    _catalogSub?.cancel();
+    super.dispose();
+  }
+
   Future<void> _loadArtistTracks() async {
-    try {
-      var fetched = await ArtistCatalogService.fetchFullDiscography(
-        widget.artist.name,
-        channelIdHint: widget.artist.id,
-      );
-      if (fetched.isEmpty) {
-        fetched =
-            await FollowManager.instance.fetchTracksForArtist(widget.artist);
-      }
-      if (!mounted) return;
-      setState(() {
-        _tracks = fetched;
-        _loading = false;
-      });
-    } catch (_) {
-      if (mounted) setState(() => _loading = false);
-    }
+    _catalogSub?.cancel();
+    bool receivedAny = false;
+    _catalogSub = ArtistCatalogService.streamFullDiscography(
+      widget.artist.name,
+      channelIdHint: widget.artist.id,
+    ).listen(
+      (batch) {
+        if (!mounted || batch.isEmpty) return;
+        receivedAny = true;
+        setState(() {
+          _tracks = batch;
+          _loading = false;
+        });
+      },
+      onError: (_) async {
+        if (!mounted) return;
+        if (!receivedAny) {
+          try {
+            final fallback = await FollowManager.instance
+                .fetchTracksForArtist(widget.artist);
+            if (!mounted) return;
+            setState(() {
+              _tracks = fallback;
+              _loading = false;
+            });
+          } catch (_) {
+            if (mounted) setState(() => _loading = false);
+          }
+        }
+      },
+      onDone: () async {
+        if (!mounted) return;
+        if (!receivedAny) {
+          try {
+            final fallback = await FollowManager.instance
+                .fetchTracksForArtist(widget.artist);
+            if (!mounted) return;
+            setState(() {
+              _tracks = fallback;
+              _loading = false;
+            });
+          } catch (_) {
+            if (mounted) setState(() => _loading = false);
+          }
+        } else if (_loading) {
+          setState(() => _loading = false);
+        }
+      },
+    );
   }
 
   @override

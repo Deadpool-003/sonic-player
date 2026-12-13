@@ -27,22 +27,27 @@ class ArtistCatalogService {
     },
   };
 
-  static Future<List<Track>> fetchFullDiscography(
+  /// Progressive discography stream for ANY artist:
+  /// - Wave 1 (~0.5s): Immediate top songs + page-1 songs search (clears spinner fast!)
+  /// - Wave 2 (~1.5s): Official "See All Songs" (VL...) playlist pages
+  /// - Wave 3 (~2.5s): Official Albums/Singles + extra paginated Songs-only search (up to 150 songs)
+  static Stream<List<Track>> streamFullDiscography(
     String artistName, {
     String? channelIdHint,
     int maxTracks = 150,
     bool forceRefresh = false,
-  }) async {
+  }) async* {
     final cleanArtist = artistName
         .replaceAll(RegExp(r'\s*-\s*Topic$', caseSensitive: false), '')
         .trim();
-    if (cleanArtist.isEmpty) return const [];
+    if (cleanArtist.isEmpty) return;
 
     final cacheKey = cleanArtist.toLowerCase();
     if (!forceRefresh) {
       final hit = _cache[cacheKey];
       if (hit != null && DateTime.now().isBefore(hit.expiresAt)) {
-        return hit.tracks;
+        yield hit.tracks;
+        return;
       }
     }
 
@@ -50,86 +55,166 @@ class ArtistCatalogService {
     final seenIds = <String>{};
     final seenTitleKeys = <String>{};
 
-    void addVerified(Track t, {required bool fromOfficialChannel}) {
-      if (collected.length >= maxTracks) return;
-      if (t.id.isEmpty || seenIds.contains(t.id)) return;
-      if (SearchPrecision.isInterviewOrJunk(t, query: cleanArtist)) return;
+    bool addVerified(Track t, {required bool fromOfficialChannel}) {
+      if (collected.length >= maxTracks) return false;
+      if (t.id.isEmpty || seenIds.contains(t.id)) return false;
+      if (SearchPrecision.isInterviewOrJunk(t, query: cleanArtist)) return false;
 
       final isOfficialArt = SearchPrecision.isOfficialAudioArt(t.thumbnailUrl);
-      if (SearchPrecision.isVideoUpload(t) && !isOfficialArt) return;
+      if (SearchPrecision.isVideoUpload(t) && !isOfficialArt) return false;
 
       if (!fromOfficialChannel && !_matchesArtist(cleanArtist, t)) {
-        return;
+        return false;
       }
 
       final titleKey = SearchPrecision.normalize(t.title);
-      if (titleKey.isNotEmpty && seenTitleKeys.contains(titleKey)) return;
+      if (titleKey.isNotEmpty && seenTitleKeys.contains(titleKey)) return false;
 
       seenIds.add(t.id);
       if (titleKey.isNotEmpty) seenTitleKeys.add(titleKey);
       collected.add(t);
+      return true;
     }
 
+    // WAVE 1: Parallel channel browse + page-1 songs search for sub-second first paint
     final validHint = (channelIdHint != null && channelIdHint.startsWith('UC'))
         ? channelIdHint
         : null;
-    final channelId = validHint ?? await _findArtistChannelId(cleanArtist);
-    if (channelId != null) {
-      final browseData = await _postBrowse(browseId: channelId);
-      if (browseData != null) {
-        final topShelf = _extractArtistSongsShelf(browseData);
 
-        if (topShelf.browseId != null) {
-          final allSongs = await _fetchPaginatedPlaylist(
-            browseId: topShelf.browseId!,
-            params: topShelf.params,
-            fallbackArtist: cleanArtist,
-            maxPages: 6,
-            maxItems: maxTracks,
+    final channelFuture = validHint != null
+        ? _postBrowse(browseId: validHint)
+        : _findArtistChannelId(cleanArtist).then(
+            (cid) => cid != null ? _postBrowse(browseId: cid) : Future.value(null),
           );
-          for (final t in allSongs) {
-            addVerified(t, fromOfficialChannel: true);
-          }
-        }
 
-        for (final t in topShelf.inlineTracks) {
-          addVerified(t, fromOfficialChannel: true);
-        }
+    final searchPage1Future = _postJson('search', {
+      'context': _context,
+      'query': cleanArtist,
+      'params': 'EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D',
+    });
 
-        if (collected.length < 60) {
-          final albumIds = _extractAlbumBrowseIds(browseData).take(12).toList();
-          final albumBatches = await Future.wait(
-            albumIds.map(
-              (aid) => _fetchAlbumTracks(aid, fallbackArtist: cleanArtist),
-            ),
-          );
-          for (final batch in albumBatches) {
-            for (final t in batch) {
-              addVerified(t, fromOfficialChannel: true);
-            }
-          }
-        }
+    final wave1 = await Future.wait([channelFuture, searchPage1Future]);
+    final browseData = wave1[0];
+    final searchPage1 = wave1[1];
+
+    ({String? browseId, String? params, List<Track> inlineTracks})? topShelf;
+    if (browseData != null) {
+      topShelf = _extractArtistSongsShelf(browseData);
+      for (final t in topShelf.inlineTracks) {
+        addVerified(t, fromOfficialChannel: true);
       }
     }
 
-    if (collected.length < maxTracks) {
-      final searchSongs = await _searchSongsPaginated(
-        cleanArtist,
-        maxPages: 5,
-        maxItems: maxTracks,
-      );
-      for (final t in searchSongs) {
+    ({String token, bool isLegacyNext})? searchCont;
+    if (searchPage1 != null) {
+      for (final t in _extractItems(searchPage1, fallbackArtist: '')) {
         addVerified(t, fromOfficialChannel: false);
       }
+      searchCont = _findContinuation(searchPage1);
     }
 
     if (collected.isNotEmpty) {
-      _cache[cacheKey] = (
-        tracks: List<Track>.unmodifiable(collected),
-        expiresAt: DateTime.now().add(const Duration(minutes: 15)),
-      );
+      yield List<Track>.unmodifiable(collected);
     }
-    return collected;
+
+    // WAVE 2: Official Artist "See All Songs" (VL...) paginated playlist
+    if (topShelf?.browseId != null && collected.length < maxTracks) {
+      final normalizedId = topShelf!.browseId!.startsWith('OLAK')
+          ? 'VL${topShelf.browseId!}'
+          : topShelf.browseId!;
+      var plData = await _postBrowse(browseId: normalizedId, params: topShelf.params);
+      final usedTokens = <String>{};
+
+      for (int page = 0; page < 4 && plData != null && collected.length < maxTracks; page++) {
+        int added = 0;
+        for (final t in _extractItems(plData, fallbackArtist: cleanArtist)) {
+          if (addVerified(t, fromOfficialChannel: true)) added++;
+        }
+        if (added > 0) {
+          yield List<Track>.unmodifiable(collected);
+        }
+        final cont = _findContinuation(plData);
+        if (cont == null || !usedTokens.add(cont.token)) break;
+        plData = await _postContinuation('browse', cont);
+      }
+    }
+
+    // WAVE 3: Official Albums/Singles (parallel batch) + extra Songs search pages
+    if (browseData != null && collected.length < 70) {
+      final albumIds = _extractAlbumBrowseIds(browseData).take(6).toList();
+      if (albumIds.isNotEmpty) {
+        final batches = await Future.wait(
+          albumIds.map(
+            (aid) => _fetchAlbumTracks(aid, fallbackArtist: cleanArtist),
+          ),
+        );
+        int added = 0;
+        for (final batch in batches) {
+          for (final t in batch) {
+            if (addVerified(t, fromOfficialChannel: true)) added++;
+          }
+        }
+        if (added > 0) {
+          yield List<Track>.unmodifiable(collected);
+        }
+      }
+    }
+
+    final usedSearchTokens = <String>{};
+    for (int page = 0; page < 3 && searchCont != null && collected.length < maxTracks; page++) {
+      if (!usedSearchTokens.add(searchCont.token)) break;
+      final nextData = await _postContinuation('search', searchCont);
+      if (nextData == null) break;
+      int added = 0;
+      for (final t in _extractItems(nextData, fallbackArtist: '')) {
+        if (addVerified(t, fromOfficialChannel: false)) added++;
+      }
+      if (added > 0) {
+        yield List<Track>.unmodifiable(collected);
+      }
+      searchCont = _findContinuation(nextData);
+    }
+
+    if (collected.isNotEmpty) {
+      final finalSnapshot = List<Track>.unmodifiable(collected);
+      _cache[cacheKey] = (
+        tracks: finalSnapshot,
+        expiresAt: DateTime.now().add(const Duration(minutes: 20)),
+      );
+      yield finalSnapshot;
+    }
+  }
+
+  static Future<List<Track>> fetchFullDiscography(
+    String artistName, {
+    String? channelIdHint,
+    int maxTracks = 150,
+    bool forceRefresh = false,
+  }) async {
+    List<Track> latest = const [];
+    await for (final batch in streamFullDiscography(
+      artistName,
+      channelIdHint: channelIdHint,
+      maxTracks: maxTracks,
+      forceRefresh: forceRefresh,
+    )) {
+      latest = batch;
+    }
+    return latest;
+  }
+
+  static List<Track> _extractItems(Map data, {required String fallbackArtist}) {
+    final out = <Track>[];
+    _walk(data, (map) {
+      if (map['musicResponsiveListItemRenderer'] is Map) {
+        final t = _parseResponsiveItem(
+          map['musicResponsiveListItemRenderer'] as Map,
+          fallbackArtist: fallbackArtist,
+        );
+        if (t != null) out.add(t);
+      }
+    });
+    return out;
   }
 
   static bool _matchesArtist(String targetArtist, Track t) {
@@ -334,75 +419,6 @@ class ArtistCatalogService {
         if (t != null) tracks.add(t);
       }
     });
-    return tracks;
-  }
-
-  static Future<List<Track>> _fetchPaginatedPlaylist({
-    required String browseId,
-    String? params,
-    required String fallbackArtist,
-    int maxPages = 6,
-    int maxItems = 150,
-  }) async {
-    final normalizedId =
-        browseId.startsWith('OLAK') ? 'VL$browseId' : browseId;
-    var data = await _postBrowse(browseId: normalizedId, params: params);
-    final tracks = <Track>[];
-    final usedTokens = <String>{};
-
-    for (int page = 0; page < maxPages && data != null; page++) {
-      _walk(data, (map) {
-        if (tracks.length >= maxItems) return;
-        if (map['musicResponsiveListItemRenderer'] is Map) {
-          final t = _parseResponsiveItem(
-            map['musicResponsiveListItemRenderer'] as Map,
-            fallbackArtist: fallbackArtist,
-          );
-          if (t != null) tracks.add(t);
-        }
-      });
-
-      if (tracks.length >= maxItems) break;
-      final cont = _findContinuation(data);
-      if (cont == null || !usedTokens.add(cont.token)) break;
-
-      data = await _postContinuation('browse', cont);
-    }
-    return tracks;
-  }
-
-  static Future<List<Track>> _searchSongsPaginated(
-    String artistName, {
-    int maxPages = 5,
-    int maxItems = 150,
-  }) async {
-    var data = await _postJson('search', {
-      'context': _context,
-      'query': artistName,
-      'params': 'EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D',
-    });
-
-    final tracks = <Track>[];
-    final usedTokens = <String>{};
-
-    for (int page = 0; page < maxPages && data != null; page++) {
-      _walk(data, (map) {
-        if (tracks.length >= maxItems) return;
-        if (map['musicResponsiveListItemRenderer'] is Map) {
-          final t = _parseResponsiveItem(
-            map['musicResponsiveListItemRenderer'] as Map,
-            fallbackArtist: '',
-          );
-          if (t != null) tracks.add(t);
-        }
-      });
-
-      if (tracks.length >= maxItems) break;
-      final cont = _findContinuation(data);
-      if (cont == null || !usedTokens.add(cont.token)) break;
-
-      data = await _postContinuation('search', cont);
-    }
     return tracks;
   }
 
@@ -633,7 +649,7 @@ class ArtistCatalogService {
       try {
         final res = await _http
             .post(uri, headers: _headers, body: jsonEncode({'context': _context}))
-            .timeout(const Duration(seconds: 10));
+            .timeout(const Duration(seconds: 6));
         if (res.statusCode != 200) return null;
         final d = jsonDecode(utf8.decode(res.bodyBytes, allowMalformed: true));
         return d is Map ? d : null;
@@ -657,7 +673,7 @@ class ArtistCatalogService {
       );
       final res = await _http
           .post(uri, headers: _headers, body: jsonEncode(body))
-          .timeout(const Duration(seconds: 10));
+          .timeout(const Duration(seconds: 6));
       if (res.statusCode != 200) return null;
       final d = jsonDecode(utf8.decode(res.bodyBytes, allowMalformed: true));
       return d is Map ? d : null;

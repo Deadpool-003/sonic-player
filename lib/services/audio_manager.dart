@@ -276,10 +276,10 @@ class AudioManager extends ChangeNotifier {
   final AudioPlayer player = AudioPlayer(
     audioLoadConfiguration: AudioLoadConfiguration(
       androidLoadControl: AndroidLoadControl(
-        minBufferDuration: const Duration(seconds: 12),
-        maxBufferDuration: const Duration(seconds: 40),
-        bufferForPlaybackDuration: const Duration(milliseconds: 150),
-        bufferForPlaybackAfterRebufferDuration: const Duration(milliseconds: 600),
+        minBufferDuration: const Duration(seconds: 25),
+        maxBufferDuration: const Duration(seconds: 90),
+        bufferForPlaybackDuration: const Duration(milliseconds: 200),
+        bufferForPlaybackAfterRebufferDuration: const Duration(milliseconds: 500),
       ),
     ),
   );
@@ -759,7 +759,13 @@ class AudioManager extends ChangeNotifier {
       'http://127.0.0.1:${_proxyServer!.port}/stream?id=${track.id}&r=$requestId',
     );
 
-    await player.setAudioSource((playable.url.startsWith('https://') ? AudioSource.uri(Uri.parse(playable.url), headers: playable.headers) : AudioSource.uri(proxyUri)));
+    await player.setAudioSource(
+      playable.url.startsWith('http://127.0.0.1:')
+          ? AudioSource.uri(Uri.parse(playable.url))
+          : (playable.url.startsWith('https://')
+              ? AudioSource.uri(Uri.parse(playable.url), headers: playable.headers)
+              : AudioSource.uri(proxyUri)),
+    );
   }
 
   Future<void> _handlePlaybackCompleted() async {
@@ -888,9 +894,11 @@ class AudioManager extends ChangeNotifier {
         );
         try {
           await player.setAudioSource(
-            playable.url.startsWith('https://')
-                ? AudioSource.uri(Uri.parse(playable.url), headers: playable.headers)
-                : AudioSource.uri(proxyUri),
+            playable.url.startsWith('http://127.0.0.1:')
+                ? AudioSource.uri(Uri.parse(playable.url))
+                : (playable.url.startsWith('https://')
+                    ? AudioSource.uri(Uri.parse(playable.url), headers: playable.headers)
+                    : AudioSource.uri(proxyUri)),
             initialPosition: resumePos,
           );
         } on PlayerException {
@@ -903,9 +911,11 @@ class AudioManager extends ChangeNotifier {
           if (requestId != _loadRequestId) return;
           _streamsByReqId[requestId] = (trackId: videoId, stream: verified);
           await player.setAudioSource(
-            verified.url.startsWith('https://')
-                ? AudioSource.uri(Uri.parse(verified.url), headers: verified.headers)
-                : AudioSource.uri(proxyUri),
+            verified.url.startsWith('http://127.0.0.1:')
+                ? AudioSource.uri(Uri.parse(verified.url))
+                : (verified.url.startsWith('https://')
+                    ? AudioSource.uri(Uri.parse(verified.url), headers: verified.headers)
+                    : AudioSource.uri(proxyUri)),
             initialPosition: resumePos,
           );
         }

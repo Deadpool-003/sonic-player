@@ -913,14 +913,15 @@ class MusicService {
   }
 
   Stream<List<Track>> getArtistTracksStream(Artist artist) async* {
-    final fullCatalog = await ArtistCatalogService.fetchFullDiscography(
+    bool emitted = false;
+    await for (final batch in ArtistCatalogService.streamFullDiscography(
       artist.name,
       channelIdHint: artist.id,
-    );
-    if (fullCatalog.isNotEmpty) {
-      yield fullCatalog;
-      return;
+    )) {
+      emitted = true;
+      yield batch;
     }
+    if (emitted) return;
 
     final cached = getCachedArtistTracks(artist.id);
     if (cached != null) {
@@ -1130,15 +1131,15 @@ class MusicService {
     String videoId, {
     bool forceRefresh = false,
   }) async {
-    final direct = await InnerTubeStreamClient.resolveAudioStream(
+    final proxyUrl = await InnerTubeStreamClient.getPlayableUrl(
       videoId,
       forceRefresh: forceRefresh,
     );
-    if (direct != null) {
+    if (proxyUrl != null) {
       return PlayableStream(
-        url: direct.url,
-        headers: direct.headers,
-        qualityInfo: direct.clientUsed,
+        url: proxyUrl,
+        headers: const <String, String>{},
+        qualityInfo: 'Sonic Stream',
       );
     }
 
