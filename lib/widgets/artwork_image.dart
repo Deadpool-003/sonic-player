@@ -7,27 +7,39 @@ class ArtworkImage extends StatelessWidget {
   static String upgradeUrl(String rawUrl, {double? targetWidth}) {
     final trimmed = rawUrl.trim();
     if (trimmed.isEmpty) return trimmed;
-    final int px = (targetWidth != null && targetWidth >= 140) ? 1200 : 544;
+    final int px = (targetWidth != null && targetWidth >= 140) ? 1200 : 600;
     if (trimmed.contains('googleusercontent.com') || trimmed.contains('ggpht.com')) {
       final qIdx = trimmed.indexOf('?');
       final base = qIdx == -1 ? trimmed : trimmed.substring(0, qIdx);
       if (RegExp(r'=w\d+-h\d+').hasMatch(base)) {
-        return base.replaceAll(RegExp(r'=w\d+-h\d+.*$'), '=w$px-h$px-l90-rj');
+        return base.replaceAll(RegExp(r'=w\d+-h\d+.*$'), '=w$px-h$px-l95-rj');
       }
       if (RegExp(r'=s\d+').hasMatch(base)) {
         return base.replaceAll(RegExp(r'=s\d+.*$'), '=s$px-c-k-c0x00ffffff-no-rj');
       }
       if (!base.contains('=')) {
-        return '$base=w$px-h$px-l90-rj';
+        return '$base=w$px-h$px-l95-rj';
       }
       return base;
     }
-    if (trimmed.contains('ytimg.com/vi/')) {
+    if (trimmed.contains('ytimg.com/vi/') && (targetWidth == null || targetWidth >= 140)) {
       return trimmed
-          .replaceAll('/default.jpg', '/hqdefault.jpg')
-          .replaceAll('/mqdefault.jpg', '/hqdefault.jpg');
+          .replaceAll('/default.jpg', '/maxresdefault.jpg')
+          .replaceAll('/mqdefault.jpg', '/maxresdefault.jpg')
+          .replaceAll('/hqdefault.jpg', '/maxresdefault.jpg')
+          .replaceAll('/sddefault.jpg', '/maxresdefault.jpg');
     }
     return trimmed;
+  }
+
+  static String fallbackYtUrl(String failedUrl) {
+    if (failedUrl.contains('/maxresdefault.jpg')) {
+      return failedUrl.replaceAll('/maxresdefault.jpg', '/sddefault.jpg');
+    }
+    if (failedUrl.contains('/sddefault.jpg')) {
+      return failedUrl.replaceAll('/sddefault.jpg', '/hqdefault.jpg');
+    }
+    return '';
   }
 
   final String url;

@@ -49,8 +49,8 @@ class InnerTubeStreamClient {
   static String? _visitorData;
   static DateTime? _visitorFetchedAt;
 
-  static const int _blockSize = 256 * 1024;
-  static const int _maxCachedBlocks = 160;
+  static const int _blockSize = 512 * 1024;
+  static const int _maxCachedBlocks = 96;
   static const int _maxFullTrackCacheBytes = 16 * 1024 * 1024;
   static final LinkedHashMap<String, Uint8List> _blockCache = LinkedHashMap();
   static final Map<String, Future<Uint8List?>> _inFlightPrefetch = {};
@@ -276,7 +276,7 @@ class InnerTubeStreamClient {
     int nextBlock = 1;
 
     Future<void> worker() async {
-      await Future<void>.delayed(const Duration(milliseconds: 160));
+      await Future<void>.delayed(const Duration(milliseconds: 40));
       while (myGen == _downloadGeneration &&
           (_activeTrackId == null || _activeTrackId == videoId)) {
         while (_activeForegroundFetches > 0 && myGen == _downloadGeneration) {
@@ -295,6 +295,8 @@ class InnerTubeStreamClient {
       }
     }
 
+    unawaited(worker());
+    unawaited(worker());
     unawaited(worker());
     unawaited(worker());
   }

@@ -192,10 +192,12 @@ class AudioManager extends ChangeNotifier {
     final shouldPlay = player.playing ||
         player.processingState == ProcessingState.buffering ||
         player.processingState == ProcessingState.loading;
-    _isCrossfading = false;
-    try {
-      await player.setVolume(1.0);
-    } catch (_) {}
+    if (_isCrossfading) {
+      _isCrossfading = false;
+      try {
+        await player.setVolume(1.0);
+      } catch (_) {}
+    }
 
     try {
       if (player.processingState == ProcessingState.idle &&
@@ -340,8 +342,8 @@ class AudioManager extends ChangeNotifier {
       androidLoadControl: AndroidLoadControl(
         minBufferDuration: const Duration(seconds: 25),
         maxBufferDuration: const Duration(seconds: 90),
-        bufferForPlaybackDuration: const Duration(milliseconds: 200),
-        bufferForPlaybackAfterRebufferDuration: const Duration(milliseconds: 500),
+        bufferForPlaybackDuration: const Duration(milliseconds: 100),
+        bufferForPlaybackAfterRebufferDuration: const Duration(milliseconds: 150),
       ),
     ),
   );
