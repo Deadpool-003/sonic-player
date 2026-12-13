@@ -542,13 +542,28 @@ class ArtistCatalogService {
   }
 
   static String _upgradeThumb(String url) {
-    if (url.contains('lh3.googleusercontent.com')) {
-      return url.replaceAll(
-        RegExp(r'=w\d+-h\d+[^&]*$'),
-        '=w544-h544-l90-rj',
-      );
+    final trimmed = url.trim();
+    if (trimmed.isEmpty) return trimmed;
+    if (trimmed.contains('googleusercontent.com') || trimmed.contains('ggpht.com')) {
+      final qIdx = trimmed.indexOf('?');
+      final base = qIdx == -1 ? trimmed : trimmed.substring(0, qIdx);
+      if (RegExp(r'=w\d+-h\d+').hasMatch(base)) {
+        return base.replaceAll(RegExp(r'=w\d+-h\d+.*$'), '=w1200-h1200-l90-rj');
+      }
+      if (RegExp(r'=s\d+').hasMatch(base)) {
+        return base.replaceAll(RegExp(r'=s\d+.*$'), '=s1200-c-k-c0x00ffffff-no-rj');
+      }
+      if (!base.contains('=')) {
+        return '$base=w1200-h1200-l90-rj';
+      }
+      return base;
     }
-    return url;
+    if (trimmed.contains('ytimg.com/vi/')) {
+      return trimmed
+          .replaceAll('/default.jpg', '/hqdefault.jpg')
+          .replaceAll('/mqdefault.jpg', '/hqdefault.jpg');
+    }
+    return trimmed;
   }
 
   static String _extractBestThumbnail(Map node) {

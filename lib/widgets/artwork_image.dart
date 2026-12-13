@@ -4,6 +4,32 @@ import 'package:flutter/material.dart';
 import '../services/download_manager.dart';
 
 class ArtworkImage extends StatelessWidget {
+  static String upgradeUrl(String rawUrl, {double? targetWidth}) {
+    final trimmed = rawUrl.trim();
+    if (trimmed.isEmpty) return trimmed;
+    final int px = (targetWidth != null && targetWidth >= 140) ? 1200 : 544;
+    if (trimmed.contains('googleusercontent.com') || trimmed.contains('ggpht.com')) {
+      final qIdx = trimmed.indexOf('?');
+      final base = qIdx == -1 ? trimmed : trimmed.substring(0, qIdx);
+      if (RegExp(r'=w\d+-h\d+').hasMatch(base)) {
+        return base.replaceAll(RegExp(r'=w\d+-h\d+.*$'), '=w$px-h$px-l90-rj');
+      }
+      if (RegExp(r'=s\d+').hasMatch(base)) {
+        return base.replaceAll(RegExp(r'=s\d+.*$'), '=s$px-c-k-c0x00ffffff-no-rj');
+      }
+      if (!base.contains('=')) {
+        return '$base=w$px-h$px-l90-rj';
+      }
+      return base;
+    }
+    if (trimmed.contains('ytimg.com/vi/')) {
+      return trimmed
+          .replaceAll('/default.jpg', '/hqdefault.jpg')
+          .replaceAll('/mqdefault.jpg', '/hqdefault.jpg');
+    }
+    return trimmed;
+  }
+
   final String url;
   final double? width;
   final double? height;
@@ -52,6 +78,7 @@ class ArtworkImage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final hdUrl = ArtworkImage.upgradeUrl(url, targetWidth: width);
     if (url.isEmpty) {
       return _wrapShape(SizedBox(width: width, height: height, child: _placeholder()));
     }

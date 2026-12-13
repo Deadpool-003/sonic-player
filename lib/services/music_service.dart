@@ -146,38 +146,35 @@ class MusicService {
   ];
 
   static String upgradeArtworkUrl(String url, {int size = 1000}) {
-    if (url.isEmpty) return url;
-
-    if (url.contains('lh3.googleusercontent.com') ||
-        url.contains('yt3.ggpht.com') ||
-        url.contains('yt3.googleusercontent.com')) {
-      if (RegExp(r'=w\d+-h\d+[^\s]*').hasMatch(url)) {
-        return url.replaceAll(
-          RegExp(r'=w\d+-h\d+[^\s]*'),
-          '=w$size-h$size-l95-rj',
+    final trimmed = url.trim();
+    if (trimmed.isEmpty) return trimmed;
+    final target = size < 544 ? 544 : size;
+    if (trimmed.contains('googleusercontent.com') || trimmed.contains('ggpht.com')) {
+      final qIdx = trimmed.indexOf('?');
+      final base = qIdx == -1 ? trimmed : trimmed.substring(0, qIdx);
+      if (RegExp(r'=w\d+-h\d+').hasMatch(base)) {
+        return base.replaceAll(
+          RegExp(r'=w\d+-h\d+.*$'),
+          '=w$target-h$target-l90-rj',
         );
       }
-      if (RegExp(r'=s\d+[^\s]*').hasMatch(url)) {
-        return url.replaceAll(
-          RegExp(r'=s\d+[^\s]*'),
-          '=s$size-c-k-c0x00ffffff-no-rj',
+      if (RegExp(r'=s\d+').hasMatch(base)) {
+        return base.replaceAll(
+          RegExp(r'=s\d+.*$'),
+          '=s$target-c-k-c0x00ffffff-no-rj',
         );
       }
-      if (!url.contains('=')) {
-        return '$url=w$size-h$size-l95-rj';
+      if (!base.contains('=')) {
+        return '$base=w$target-h$target-l90-rj';
       }
-      return url;
+      return base;
     }
-
-    if (url.contains('i.ytimg.com/vi/')) {
-      return url
-          .replaceAll('/hqdefault.jpg', '/maxresdefault.jpg')
-          .replaceAll('/mqdefault.jpg', '/maxresdefault.jpg')
-          .replaceAll('/sddefault.jpg', '/maxresdefault.jpg')
-          .replaceAll('/default.jpg', '/maxresdefault.jpg');
+    if (trimmed.contains('ytimg.com/vi/')) {
+      return trimmed
+          .replaceAll('/default.jpg', '/hqdefault.jpg')
+          .replaceAll('/mqdefault.jpg', '/hqdefault.jpg');
     }
-
-    return url;
+    return trimmed;
   }
 
   Map? _asMap(dynamic v) => v is Map ? v : null;
@@ -1131,15 +1128,15 @@ class MusicService {
     String videoId, {
     bool forceRefresh = false,
   }) async {
-    final proxyUrl = await InnerTubeStreamClient.getPlayableUrl(
+    final target = await InnerTubeStreamClient.getPlayableTarget(
       videoId,
       forceRefresh: forceRefresh,
     );
-    if (proxyUrl != null) {
+    if (target != null) {
       return PlayableStream(
-        url: proxyUrl,
-        headers: const <String, String>{},
-        qualityInfo: 'Sonic Stream',
+        url: target.url,
+        headers: target.headers,
+        qualityInfo: target.clientUsed,
       );
     }
 

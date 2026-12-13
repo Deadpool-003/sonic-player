@@ -181,6 +181,68 @@ class SonicAudioHandler extends BaseAudioHandler with SeekHandler {
 }
 
 class AudioManager extends ChangeNotifier {
+  Future<void> seekTo(Duration position) async {
+    final dur = player.duration ?? currentTrack?.duration;
+    var target = position < Duration.zero ? Duration.zero : position;
+    if (dur != null && dur > const Duration(seconds: 1)) {
+      final maxPos = dur - const Duration(milliseconds: 300);
+      if (target > maxPos) target = maxPos;
+    }
+
+    final shouldPlay = player.playing ||
+        player.processingState == ProcessingState.buffering ||
+        player.processingState == ProcessingState.loading;
+    _isCrossfading = false;
+    try {
+      await player.setVolume(1.0);
+    } catch (_) {}
+
+    try {
+      if (player.processingState == ProcessingState.idle &&
+          currentTrack != null &&
+          !isPodcastMode) {
+        final track = currentTrack!;
+        final targetStream = await InnerTubeStreamClient.getPlayableTarget(
+          track.id,
+          forceRefresh: true,
+        );
+        if (targetStream != null && currentTrack?.id == track.id) {
+          await player.setAudioSource(
+            AudioSource.uri(
+              Uri.parse(targetStream.url),
+              headers: targetStream.headers.isEmpty ? null : targetStream.headers,
+            ),
+            initialPosition: target,
+          );
+          if (shouldPlay) player.play();
+          return;
+        }
+      }
+      await player.seek(target);
+      if (shouldPlay && !player.playing) {
+        player.play();
+      }
+    } catch (_) {
+      final track = currentTrack;
+      if (track != null && !isPodcastMode) {
+        final targetStream = await InnerTubeStreamClient.getPlayableTarget(
+          track.id,
+          forceRefresh: true,
+        );
+        if (targetStream != null && currentTrack?.id == track.id) {
+          await player.setAudioSource(
+            AudioSource.uri(
+              Uri.parse(targetStream.url),
+              headers: targetStream.headers.isEmpty ? null : targetStream.headers,
+            ),
+            initialPosition: target,
+          );
+          if (shouldPlay) player.play();
+        }
+      }
+    }
+  }
+
   int _sonicSwitchToken = 0;
 
   void _prefetchQueueNeighbors() {

@@ -790,7 +790,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                                           setState(() => _draggingMs = v),
                                       onChangeEnd: (v) {
                                         setState(() => _draggingMs = null);
-                                        _audio.player.seek(
+                                        _audio.seekTo(
                                           Duration(milliseconds: v.round()),
                                         );
                                       },
@@ -804,7 +804,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                                       onChanged: (v) => setState(() => _draggingMs = v),
                                       onChangeEnd: (v) {
                                         setState(() => _draggingMs = null);
-                                        _audio.player.seek(Duration(milliseconds: v.round()));
+                                        _audio.seekTo(Duration(milliseconds: v.round()));
                                       },
                                     )
                                   else
@@ -816,7 +816,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                                       onChanged: (v) => setState(() => _draggingMs = v),
                                       onChangeEnd: (v) {
                                         setState(() => _draggingMs = null);
-                                        _audio.player.seek(Duration(milliseconds: v.round()));
+                                        _audio.seekTo(Duration(milliseconds: v.round()));
                                       },
                                     ),
                                   Row(
@@ -1217,7 +1217,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                       final seekMs =
                           (line.timestamp.inMilliseconds - _audio.lyricsOffsetMs)
                               .clamp(0, 1 << 30);
-                      _audio.player.seek(Duration(milliseconds: seekMs));
+                      _audio.seekTo(Duration(milliseconds: seekMs));
                     },
                     child: Padding(
                       padding: const EdgeInsets.symmetric(vertical: 10),

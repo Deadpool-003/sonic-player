@@ -26,11 +26,28 @@ class ResolvedAudioStream {
   });
 }
 
+class PlayableTarget {
+  final String url;
+  final Map<String, String> headers;
+  final String clientUsed;
+  final bool isHls;
+
+  const PlayableTarget({
+    required this.url,
+    required this.headers,
+    required this.clientUsed,
+    required this.isHls,
+  });
+}
+
 class InnerTubeStreamClient {
-  static http.Client _http = _createHttpClient();
+  static final http.Client _http = _createHttpClient();
   static final Map<String, ({ResolvedAudioStream stream, DateTime expiresAt})>
       _cache = {};
   static final Map<String, Future<ResolvedAudioStream?>> _inFlightResolve = {};
+
+  static String? _visitorData;
+  static DateTime? _visitorFetchedAt;
 
   static const int _blockSize = 256 * 1024;
   static const int _maxCachedBlocks = 160;
@@ -44,11 +61,11 @@ class InnerTubeStreamClient {
   static int _downloadGeneration = 0;
   static int _activeForegroundFetches = 0;
 
-  static const String _iosUa =
-      'com.google.ios.youtube/20.11.6 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)';
-
   static const String _visionOsUa =
       'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15';
+
+  static const String _safariUa =
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Safari/605.1.15';
 
   static const String _tvUa =
       'Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version';
@@ -56,20 +73,100 @@ class InnerTubeStreamClient {
   static const String _vrUa =
       'com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip';
 
+  static const String _iosUa =
+      'com.google.ios.youtube/20.11.6 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)';
+
   static http.Client _createHttpClient() {
     final io = HttpClient()
       ..connectionTimeout = const Duration(seconds: 7)
       ..idleTimeout = const Duration(seconds: 15)
-      ..maxConnectionsPerHost = 6;
+      ..maxConnectionsPerHost = 8;
     return IOClient(io);
   }
 
-  static void _resetHttpClient() {
-    final old = _http;
-    _http = _createHttpClient();
+  static Future<String?> _getVisitorData({bool forceRefresh = false}) async {
+    if (!forceRefresh &&
+        _visitorData != null &&
+        _visitorFetchedAt != null &&
+        DateTime.now().difference(_visitorFetchedAt!) <
+            const Duration(minutes: 25)) {
+      return _visitorData;
+    }
+
+    // 1. Primary: YouTube InnerTube visitor_id endpoint
     try {
-      old.close();
+      final res = await _http
+          .post(
+            Uri.parse(
+              'https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false',
+            ),
+            headers: const {
+              'Content-Type': 'application/json',
+              'User-Agent': _visionOsUa,
+              'X-YouTube-Client-Name': '101',
+              'X-YouTube-Client-Version': '1.02',
+            },
+            body: jsonEncode({
+              'context': {
+                'client': {
+                  'clientName': 'VISIONOS',
+                  'clientVersion': '1.02',
+                  'hl': 'en',
+                  'gl': 'IN',
+                },
+              },
+            }),
+          )
+          .timeout(const Duration(seconds: 5));
+      if (res.statusCode == 200) {
+        final j = jsonDecode(res.body);
+        final vd = j is Map ? (j['responseContext']?['visitorData'] as String?) : null;
+        if (vd != null && vd.isNotEmpty) {
+          _visitorData = vd;
+          _visitorFetchedAt = DateTime.now();
+          return vd;
+        }
+      }
     } catch (_) {}
+
+    // 2. Fallback: sw.js_data visitor cookie extraction
+    try {
+      final res = await _http
+          .get(
+            Uri.parse('https://www.youtube.com/sw.js_data'),
+            headers: const {'User-Agent': _safariUa},
+          )
+          .timeout(const Duration(seconds: 5));
+      if (res.statusCode == 200) {
+        final m = RegExp(r'"(Cg[a-zA-Z0-9_%-]{10,})"').firstMatch(res.body);
+        if (m != null) {
+          _visitorData = Uri.decodeComponent(m.group(1)!);
+          _visitorFetchedAt = DateTime.now();
+          return _visitorData;
+        }
+      }
+    } catch (_) {}
+
+    // 3. Fallback: music.youtube.com homepage visitorData
+    try {
+      final res = await _http
+          .get(
+            Uri.parse('https://music.youtube.com/'),
+            headers: const {'User-Agent': _safariUa},
+          )
+          .timeout(const Duration(seconds: 5));
+      if (res.statusCode == 200) {
+        final m = RegExp(r'"VISITOR_DATA"\s*:\s*"([^"]+)"').firstMatch(res.body) ??
+            RegExp(r'"visitorData"\s*:\s*"([^"]+)"').firstMatch(res.body);
+        if (m != null) {
+          _visitorData = m.group(1)!;
+          _visitorFetchedAt = DateTime.now();
+          return _visitorData;
+        }
+      }
+    } catch (_) {}
+
+    return _visitorData;
   }
 
   static void setActiveTrack(String videoId) {
@@ -107,7 +204,7 @@ class InnerTubeStreamClient {
     }
   }
 
-  static Future<String?> getPlayableUrl(
+  static Future<PlayableTarget?> getPlayableTarget(
     String videoId, {
     bool forceRefresh = false,
   }) async {
@@ -120,11 +217,26 @@ class InnerTubeStreamClient {
       forceRefresh: forceRefresh,
     );
     if (stream == null) return null;
-    if (stream.isHls) return stream.url;
+
+    if (stream.isHls) {
+      return PlayableTarget(
+        url: stream.url,
+        headers: stream.headers,
+        clientUsed: stream.clientUsed,
+        isHls: true,
+      );
+    }
 
     await _ensureProxyStarted();
     final port = _proxyPort;
-    if (port == null) return stream.url;
+    if (port == null) {
+      return PlayableTarget(
+        url: stream.url,
+        headers: stream.headers,
+        clientUsed: stream.clientUsed,
+        isHls: false,
+      );
+    }
 
     if (stream.contentLength > 0) {
       _triggerBlockPrefetch(clean, stream, 0);
@@ -132,7 +244,23 @@ class InnerTubeStreamClient {
     }
 
     final nonce = DateTime.now().millisecondsSinceEpoch;
-    return 'http://127.0.0.1:$port/s/${Uri.encodeComponent(clean)}?t=$nonce';
+    return PlayableTarget(
+      url: 'http://127.0.0.1:$port/s/${Uri.encodeComponent(clean)}?t=$nonce',
+      headers: const <String, String>{},
+      clientUsed: stream.clientUsed,
+      isHls: false,
+    );
+  }
+
+  static Future<String?> getPlayableUrl(
+    String videoId, {
+    bool forceRefresh = false,
+  }) async {
+    final target = await getPlayableTarget(
+      videoId,
+      forceRefresh: forceRefresh,
+    );
+    return target?.url;
   }
 
   static void _startFullTrackBackgroundCache(
@@ -148,12 +276,11 @@ class InnerTubeStreamClient {
     int nextBlock = 1;
 
     Future<void> worker() async {
-      await Future<void>.delayed(const Duration(milliseconds: 180));
+      await Future<void>.delayed(const Duration(milliseconds: 160));
       while (myGen == _downloadGeneration &&
           (_activeTrackId == null || _activeTrackId == videoId)) {
-        // Yield bandwidth immediately while user is seeking/surfing
         while (_activeForegroundFetches > 0 && myGen == _downloadGeneration) {
-          await Future<void>.delayed(const Duration(milliseconds: 120));
+          await Future<void>.delayed(const Duration(milliseconds: 100));
         }
         if (myGen != _downloadGeneration) break;
 
@@ -168,6 +295,7 @@ class InnerTubeStreamClient {
       }
     }
 
+    unawaited(worker());
     unawaited(worker());
   }
 
@@ -230,6 +358,28 @@ class InnerTubeStreamClient {
     return future;
   }
 
+  static String _appendRangeRaw(String rawUrl, int start, int end) {
+    final sep = rawUrl.contains('?') ? '&' : '?';
+    return '$rawUrl${sep}range=$start-$end';
+  }
+
+  static Future<http.StreamedResponse?> _sendBoundedRange(
+    http.Client client,
+    ResolvedAudioStream stream,
+    int start,
+    int end, {
+    required bool useQueryRange,
+  }) async {
+    final urlStr =
+        useQueryRange ? _appendRangeRaw(stream.url, start, end) : stream.url;
+    final req = http.Request('GET', Uri.parse(urlStr));
+    req.headers.addAll(stream.headers);
+    if (!useQueryRange) {
+      req.headers['Range'] = 'bytes=$start-$end';
+    }
+    return client.send(req).timeout(const Duration(seconds: 10));
+  }
+
   static Future<Uint8List?> _downloadRangeToRam({
     required String videoId,
     required ResolvedAudioStream stream,
@@ -241,16 +391,22 @@ class InnerTubeStreamClient {
     final builder = BytesBuilder(copy: false);
     int cursor = start;
 
-    for (int attempt = 0; attempt < 4 && cursor <= end; attempt++) {
+    for (int attempt = 0; attempt < 5 && cursor <= end; attempt++) {
       final bool useFreshClient = attempt >= 1;
+      final bool useQueryRange = attempt.isOdd;
       final client = useFreshClient ? _createHttpClient() : _http;
       try {
-        final req = http.Request('GET', Uri.parse(active.url));
-        req.headers.addAll(active.headers);
-        req.headers['Range'] = 'bytes=$cursor-$end';
+        final resp = await _sendBoundedRange(
+          client,
+          active,
+          cursor,
+          end,
+          useQueryRange: useQueryRange,
+        );
+        if (resp == null) continue;
 
-        final resp = await client.send(req).timeout(const Duration(seconds: 10));
         if (resp.statusCode == 403 || resp.statusCode == 410) {
+          if (attempt == 0) continue;
           final refreshed =
               await resolveAudioStream(videoId, forceRefresh: true);
           if (refreshed == null ||
@@ -260,8 +416,13 @@ class InnerTubeStreamClient {
           active = refreshed;
           continue;
         }
-        if (resp.statusCode != 200 && resp.statusCode != 206) {
-          await Future<void>.delayed(Duration(milliseconds: 200 * (attempt + 1)));
+
+        final bool validStatus = useQueryRange
+            ? (resp.statusCode == 200 || resp.statusCode == 206)
+            : (resp.statusCode == 206 || (resp.statusCode == 200 && cursor == 0));
+
+        if (!validStatus) {
+          await Future<void>.delayed(Duration(milliseconds: 180 * (attempt + 1)));
           continue;
         }
 
@@ -279,8 +440,7 @@ class InnerTubeStreamClient {
           }
         }
       } catch (_) {
-        if (!useFreshClient) _resetHttpClient();
-        await Future<void>.delayed(Duration(milliseconds: 200 * (attempt + 1)));
+        await Future<void>.delayed(Duration(milliseconds: 180 * (attempt + 1)));
       } finally {
         if (useFreshClient) {
           try {
@@ -357,9 +517,9 @@ class InnerTubeStreamClient {
         if (headersCommitted) return;
         headersCommitted = true;
         res.statusCode = isRange ? HttpStatus.partialContent : HttpStatus.ok;
+        res.contentLength = end - start + 1;
         res.headers.set(HttpHeaders.contentTypeHeader, activeStream!.mimeType);
         res.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
-        res.headers.set(HttpHeaders.contentLengthHeader, '${end - start + 1}');
         if (isRange) {
           res.headers.set('Content-Range', 'bytes $start-$end/$total');
         }
@@ -414,22 +574,29 @@ class InnerTubeStreamClient {
 
         _activeForegroundFetches++;
         try {
-          while (cursor <= targetEnd && failedAttempts < 5 && !clientClosed) {
+          while (cursor <= targetEnd && failedAttempts < 6 && !clientClosed) {
             if (_activeTrackId != null && _activeTrackId != videoId) {
               break;
             }
             final bool useFreshClient = failedAttempts >= 1;
+            final bool useQueryRange = failedAttempts.isOdd;
             final client = useFreshClient ? _createHttpClient() : _http;
             try {
-              final req = http.Request('GET', Uri.parse(activeStream!.url));
-              req.headers.addAll(activeStream.headers);
-              req.headers['Range'] = 'bytes=$cursor-$targetEnd';
-
-              final upstream =
-                  await client.send(req).timeout(const Duration(seconds: 10));
+              final upstream = await _sendBoundedRange(
+                client,
+                activeStream!,
+                cursor,
+                targetEnd,
+                useQueryRange: useQueryRange,
+              );
+              if (upstream == null) {
+                failedAttempts++;
+                continue;
+              }
 
               if (upstream.statusCode == 403 || upstream.statusCode == 410) {
                 failedAttempts++;
+                if (failedAttempts == 1) continue;
                 final refreshed =
                     await resolveAudioStream(videoId, forceRefresh: true);
                 if (refreshed == null || refreshed.contentLength <= 0) break;
@@ -453,10 +620,15 @@ class InnerTubeStreamClient {
                 continue;
               }
 
-              if (upstream.statusCode != 200 && upstream.statusCode != 206) {
+              final bool validStatus = useQueryRange
+                  ? (upstream.statusCode == 200 || upstream.statusCode == 206)
+                  : (upstream.statusCode == 206 ||
+                      (upstream.statusCode == 200 && cursor == 0));
+
+              if (!validStatus) {
                 failedAttempts++;
                 await Future<void>.delayed(
-                  Duration(milliseconds: 180 * failedAttempts),
+                  Duration(milliseconds: 160 * failedAttempts),
                 );
                 continue;
               }
@@ -494,10 +666,9 @@ class InnerTubeStreamClient {
                 }
               }
             } catch (_) {
-              if (!useFreshClient) _resetHttpClient();
               failedAttempts++;
               await Future<void>.delayed(
-                Duration(milliseconds: 180 * failedAttempts),
+                Duration(milliseconds: 160 * failedAttempts),
               );
             } finally {
               if (useFreshClient) {
@@ -565,35 +736,43 @@ class InnerTubeStreamClient {
     String cleanId, {
     required bool forceRefresh,
   }) async {
-    // 1. PRIMARY: IOS client (proven 177ms API + 2.2MB/s bounded 206 on music tracks where VR/TV/VISIONOS return LOGIN_REQUIRED)
-    final ios = await _fetchFromInnerTube(
-      videoId: cleanId,
-      clientTag: 'IOS',
-      clientIdHeader: '5',
-      clientVersion: '20.11.6',
-      userAgent: _iosUa,
-      skipProbeIfKnownLength: !forceRefresh,
-      clientContext: const {
-        'clientName': 'IOS',
-        'clientVersion': '20.11.6',
-        'deviceMake': 'Apple',
-        'deviceModel': 'iPhone16,2',
-        'osName': 'iPhone',
-        'osVersion': '18.3.2.22D82',
-        'hl': 'en',
-        'gl': 'IN',
-      },
-    );
-    if (ios != null) return _save(cleanId, ios);
+    final vd = await _getVisitorData(forceRefresh: forceRefresh);
+    ResolvedAudioStream? partialFallback;
 
-    // 2. Fallback: VISIONOS
-    final vision = await _fetchFromInnerTube(
-      videoId: cleanId,
+    Future<ResolvedAudioStream?> tryClient({
+      required String clientTag,
+      required String clientIdHeader,
+      required String clientVersion,
+      required String userAgent,
+      required Map<String, dynamic> clientContext,
+      bool preferHls = false,
+    }) async {
+      final ctx = Map<String, dynamic>.from(clientContext);
+      if (vd != null && vd.isNotEmpty) {
+        ctx['visitorData'] = vd;
+      }
+      final res = await _fetchFromInnerTube(
+        videoId: cleanId,
+        clientTag: clientTag,
+        clientIdHeader: clientIdHeader,
+        clientVersion: clientVersion,
+        userAgent: userAgent,
+        visitorData: vd,
+        clientContext: ctx,
+        preferHls: preferHls,
+      );
+      if (res == null) return null;
+      if (res.passedFullLengthProbe) return res.stream;
+      partialFallback ??= res.stream;
+      return null;
+    }
+
+    // 1. VISIONOS with visitorData (full-length unthrottled audio, no 60s PO-token wall)
+    final vision = await tryClient(
       clientTag: 'VISIONOS',
       clientIdHeader: '101',
       clientVersion: '1.02',
       userAgent: _visionOsUa,
-      skipProbeIfKnownLength: false,
       clientContext: const {
         'clientName': 'VISIONOS',
         'clientVersion': '1.02',
@@ -607,14 +786,30 @@ class InnerTubeStreamClient {
     );
     if (vision != null) return _save(cleanId, vision);
 
-    // 3. Fallback: TVHTML5
-    final tv = await _fetchFromInnerTube(
-      videoId: cleanId,
+    // 2. WEB_SAFARI HLS (m3u8 segments do NOT hit the 60s PO-token wall)
+    final safari = await tryClient(
+      clientTag: 'WEB_SAFARI',
+      clientIdHeader: '1',
+      clientVersion: '2.20260701.00.00',
+      userAgent: _safariUa,
+      preferHls: true,
+      clientContext: const {
+        'clientName': 'WEB_SAFARI',
+        'clientVersion': '2.20260701.00.00',
+        'osName': 'Macintosh',
+        'osVersion': '15.7.3',
+        'hl': 'en',
+        'gl': 'IN',
+      },
+    );
+    if (safari != null) return _save(cleanId, safari);
+
+    // 3. TVHTML5 with visitorData
+    final tv = await tryClient(
       clientTag: 'TVHTML5',
       clientIdHeader: '7',
       clientVersion: '7.20260707.07.00',
       userAgent: _tvUa,
-      skipProbeIfKnownLength: false,
       clientContext: const {
         'clientName': 'TVHTML5',
         'clientVersion': '7.20260707.07.00',
@@ -624,14 +819,12 @@ class InnerTubeStreamClient {
     );
     if (tv != null) return _save(cleanId, tv);
 
-    // 4. Fallback: ANDROID_VR
-    final vr = await _fetchFromInnerTube(
-      videoId: cleanId,
+    // 4. ANDROID_VR with visitorData (checks full-length adaptive + muxed itag 18)
+    final vr = await tryClient(
       clientTag: 'ANDROID_VR',
       clientIdHeader: '28',
       clientVersion: '1.65.10',
       userAgent: _vrUa,
-      skipProbeIfKnownLength: false,
       clientContext: const {
         'clientName': 'ANDROID_VR',
         'clientVersion': '1.65.10',
@@ -646,7 +839,27 @@ class InnerTubeStreamClient {
     );
     if (vr != null) return _save(cleanId, vr);
 
-    // 5. Final fallback: youtube_explode_dart
+    // 5. IOS with visitorData (prefers HLS m3u8 if present, checks past-1MB wall)
+    final ios = await tryClient(
+      clientTag: 'IOS',
+      clientIdHeader: '5',
+      clientVersion: '20.11.6',
+      userAgent: _iosUa,
+      preferHls: true,
+      clientContext: const {
+        'clientName': 'IOS',
+        'clientVersion': '20.11.6',
+        'deviceMake': 'Apple',
+        'deviceModel': 'iPhone16,2',
+        'osName': 'iPhone',
+        'osVersion': '18.3.2.22D82',
+        'hl': 'en',
+        'gl': 'IN',
+      },
+    );
+    if (ios != null) return _save(cleanId, ios);
+
+    // 6. youtube_explode_dart fallback (verified past 1.2 MB wall)
     final yt = YoutubeExplode();
     try {
       final manifest = await yt.videos.streams
@@ -659,22 +872,21 @@ class InnerTubeStreamClient {
           ),
         ...manifest.muxed,
       ];
-      final hdrs = const {'User-Agent': _iosUa};
+      final hdrs = const {'User-Agent': _visionOsUa};
       for (final info in candidates.take(4)) {
         final url = info.url.toString();
         final probe =
             await _probeStream(url, hdrs, knownLen: info.size.totalBytes);
         if (probe != null && probe.contentLength > 0) {
-          return _save(
-            cleanId,
-            ResolvedAudioStream(
-              url: url,
-              headers: hdrs,
-              clientUsed: 'youtube_explode',
-              mimeType: probe.mimeType,
-              contentLength: probe.contentLength,
-            ),
+          final resolved = ResolvedAudioStream(
+            url: url,
+            headers: hdrs,
+            clientUsed: 'youtube_explode',
+            mimeType: probe.mimeType,
+            contentLength: probe.contentLength,
           );
+          if (probe.passedMidTrack) return _save(cleanId, resolved);
+          partialFallback ??= resolved;
         }
       }
     } catch (_) {
@@ -682,6 +894,9 @@ class InnerTubeStreamClient {
       yt.close();
     }
 
+    if (partialFallback != null) {
+      return _save(cleanId, partialFallback!);
+    }
     return null;
   }
 
@@ -693,28 +908,35 @@ class InnerTubeStreamClient {
     return stream;
   }
 
-  static Future<ResolvedAudioStream?> _fetchFromInnerTube({
+  static Future<({ResolvedAudioStream stream, bool passedFullLengthProbe})?>
+      _fetchFromInnerTube({
     required String videoId,
     required String clientTag,
     required String clientIdHeader,
     required String clientVersion,
     required String userAgent,
-    required bool skipProbeIfKnownLength,
+    required String? visitorData,
     required Map<String, dynamic> clientContext,
+    required bool preferHls,
   }) async {
     try {
       final uri = Uri.parse(
         'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
       );
+      final reqHeaders = <String, String>{
+        'Content-Type': 'application/json',
+        'User-Agent': userAgent,
+        'X-YouTube-Client-Name': clientIdHeader,
+        'X-YouTube-Client-Version': clientVersion,
+      };
+      if (visitorData != null && visitorData.isNotEmpty) {
+        reqHeaders['X-Goog-Visitor-Id'] = visitorData;
+      }
+
       final res = await _http
           .post(
             uri,
-            headers: {
-              'Content-Type': 'application/json',
-              'User-Agent': userAgent,
-              'X-YouTube-Client-Name': clientIdHeader,
-              'X-YouTube-Client-Version': clientVersion,
-            },
+            headers: reqHeaders,
             body: jsonEncode({
               'videoId': videoId,
               'context': {'client': clientContext},
@@ -735,6 +957,27 @@ class InnerTubeStreamClient {
       if (streaming is! Map) return null;
 
       final headers = <String, String>{'User-Agent': userAgent};
+      final hlsUrl = streaming['hlsManifestUrl'] as String?;
+
+      if (preferHls && hlsUrl != null && hlsUrl.isNotEmpty) {
+        final hlsRes = await _http
+            .get(Uri.parse(hlsUrl), headers: headers)
+            .timeout(const Duration(seconds: 5));
+        if (hlsRes.statusCode == 200 && hlsRes.body.contains('#EXTM3U')) {
+          return (
+            stream: ResolvedAudioStream(
+              url: hlsUrl,
+              headers: headers,
+              clientUsed: '$clientTag-hls',
+              mimeType: 'application/vnd.apple.mpegurl',
+              contentLength: 0,
+              isHls: true,
+            ),
+            passedFullLengthProbe: true,
+          );
+        }
+      }
+
       final adaptive = (streaming['adaptiveFormats'] as List?) ?? const [];
       final muxed = (streaming['formats'] as List?) ?? const [];
 
@@ -756,22 +999,13 @@ class InnerTubeStreamClient {
         return bRate.compareTo(aRate);
       });
 
+      ({ResolvedAudioStream stream, bool passedFullLengthProbe})? fallback;
+
       for (final f in audioFormats.take(3)) {
         final url = f['url'] as String;
         final knownLen = int.tryParse('${f['contentLength'] ?? ''}') ?? 0;
         final rawMime =
             (f['mimeType'] as String? ?? 'audio/mp4').split(';').first.trim();
-
-        if (skipProbeIfKnownLength && knownLen > 0) {
-          return ResolvedAudioStream(
-            url: url,
-            headers: headers,
-            clientUsed: clientTag,
-            mimeType: rawMime.isEmpty ? 'audio/mp4' : rawMime,
-            contentLength: knownLen,
-          );
-        }
-
         final probe = await _probeStream(
           url,
           headers,
@@ -779,13 +1013,18 @@ class InnerTubeStreamClient {
           fallbackMime: rawMime,
         );
         if (probe != null && probe.contentLength > 0) {
-          return ResolvedAudioStream(
-            url: url,
-            headers: headers,
-            clientUsed: clientTag,
-            mimeType: probe.mimeType,
-            contentLength: probe.contentLength,
+          final cand = (
+            stream: ResolvedAudioStream(
+              url: url,
+              headers: headers,
+              clientUsed: clientTag,
+              mimeType: probe.mimeType,
+              contentLength: probe.contentLength,
+            ),
+            passedFullLengthProbe: probe.passedMidTrack,
           );
+          if (probe.passedMidTrack) return cand;
+          fallback ??= cand;
         }
       }
 
@@ -802,68 +1041,112 @@ class InnerTubeStreamClient {
           fallbackMime: rawMime,
         );
         if (probe != null && probe.contentLength > 0) {
-          return ResolvedAudioStream(
-            url: url,
-            headers: headers,
-            clientUsed: '$clientTag-muxed',
-            mimeType: probe.mimeType,
-            contentLength: probe.contentLength,
+          final cand = (
+            stream: ResolvedAudioStream(
+              url: url,
+              headers: headers,
+              clientUsed: '$clientTag-muxed',
+              mimeType: probe.mimeType,
+              contentLength: probe.contentLength,
+            ),
+            passedFullLengthProbe: probe.passedMidTrack,
           );
+          if (probe.passedMidTrack) return cand;
+          fallback ??= cand;
         }
       }
 
-      final hlsUrl = streaming['hlsManifestUrl'] as String?;
-      if (hlsUrl != null && hlsUrl.isNotEmpty) {
+      if (!preferHls && hlsUrl != null && hlsUrl.isNotEmpty) {
         final hlsRes = await _http
             .get(Uri.parse(hlsUrl), headers: headers)
             .timeout(const Duration(seconds: 5));
         if (hlsRes.statusCode == 200 && hlsRes.body.contains('#EXTM3U')) {
-          return ResolvedAudioStream(
-            url: hlsUrl,
-            headers: headers,
-            clientUsed: '$clientTag-hls',
-            mimeType: 'application/vnd.apple.mpegurl',
-            contentLength: 0,
-            isHls: true,
+          return (
+            stream: ResolvedAudioStream(
+              url: hlsUrl,
+              headers: headers,
+              clientUsed: '$clientTag-hls',
+              mimeType: 'application/vnd.apple.mpegurl',
+              contentLength: 0,
+              isHls: true,
+            ),
+            passedFullLengthProbe: true,
           );
         }
       }
+
+      return fallback;
     } catch (_) {}
     return null;
   }
 
-  static Future<({int contentLength, String mimeType})?> _probeStream(
+  /// Probes BOTH start and past the 1.2 MB wall so 60s-capped clients are detected immediately
+  static Future<({int contentLength, String mimeType, bool passedMidTrack})?>
+      _probeStream(
     String url,
     Map<String, String> headers, {
     int knownLen = 0,
     String fallbackMime = 'audio/mp4',
   }) async {
     try {
+      final int midOffset = knownLen > 1400000 ? 1250000 : 0;
       final res = await _http
           .get(
             Uri.parse(url),
-            headers: {...headers, 'Range': 'bytes=0-1023'},
+            headers: {...headers, 'Range': 'bytes=$midOffset-${midOffset + 1023}'},
           )
           .timeout(const Duration(seconds: 5));
 
-      if (res.statusCode != 200 && res.statusCode != 206) return null;
+      if (res.statusCode == 200 || res.statusCode == 206) {
+        int totalLen = knownLen;
+        final contentRange = res.headers['content-range'];
+        if (contentRange != null && contentRange.contains('/')) {
+          final parsed = int.tryParse(contentRange.split('/').last.trim());
+          if (parsed != null && parsed > 0) totalLen = parsed;
+        } else if (res.statusCode == 200 && midOffset == 0) {
+          final parsed = int.tryParse(res.headers['content-length'] ?? '');
+          if (parsed != null && parsed > 0) totalLen = parsed;
+        }
+        final ct = (res.headers['content-type'] ?? fallbackMime)
+            .split(';')
+            .first
+            .trim();
+        final mime = ct.isEmpty ? fallbackMime : ct;
 
-      int totalLen = knownLen;
-      final contentRange = res.headers['content-range'];
-      if (contentRange != null && contentRange.contains('/')) {
-        final parsed = int.tryParse(contentRange.split('/').last.trim());
-        if (parsed != null && parsed > 0) totalLen = parsed;
-      } else if (res.statusCode == 200) {
-        final parsed = int.tryParse(res.headers['content-length'] ?? '');
-        if (parsed != null && parsed > 0) totalLen = parsed;
+        if (midOffset == 0 && totalLen > 1400000) {
+          final midRes = await _http
+              .get(
+                Uri.parse(url),
+                headers: {...headers, 'Range': 'bytes=1250000-1251023'},
+              )
+              .timeout(const Duration(seconds: 5));
+          final okMid = midRes.statusCode == 206;
+          return (contentLength: totalLen, mimeType: mime, passedMidTrack: okMid);
+        }
+        return (contentLength: totalLen, mimeType: mime, passedMidTrack: true);
       }
 
-      final ct = (res.headers['content-type'] ?? fallbackMime)
-          .split(';')
-          .first
-          .trim();
-
-      return (contentLength: totalLen, mimeType: ct.isEmpty ? fallbackMime : ct);
+      // If midOffset failed (e.g. 60s PO-token wall), verify whether byte 0 works as last-resort fallback
+      if (midOffset > 0) {
+        final r0 = await _http
+            .get(
+              Uri.parse(url),
+              headers: {...headers, 'Range': 'bytes=0-1023'},
+            )
+            .timeout(const Duration(seconds: 5));
+        if (r0.statusCode == 200 || r0.statusCode == 206) {
+          final ct = (r0.headers['content-type'] ?? fallbackMime)
+              .split(';')
+              .first
+              .trim();
+          return (
+            contentLength: knownLen,
+            mimeType: ct.isEmpty ? fallbackMime : ct,
+            passedMidTrack: false,
+          );
+        }
+      }
+      return null;
     } catch (_) {
       return null;
     }
