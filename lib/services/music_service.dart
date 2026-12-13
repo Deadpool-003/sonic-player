@@ -1005,6 +1005,8 @@ class MusicService {
   }
 
   void invalidateStream(String videoId) {
+    InnerTubeStreamClient.invalidate(videoId);
+
     _streamCache.remove(videoId);
     _headCache.remove(videoId);
   }
@@ -1111,7 +1113,19 @@ class MusicService {
   Future<PlayableStream> getPlayableStream(
     String videoId, {
     bool forceRefresh = false,
-  }) {
+  }) async {
+    final proxyUrl = await InnerTubeStreamClient.getPlayableUrl(
+      videoId,
+      forceRefresh: forceRefresh,
+    );
+    if (proxyUrl != null) {
+      return PlayableStream(
+        url: proxyUrl,
+        headers: const <String, String>{},
+        qualityInfo: 'VISIONOS',
+      );
+    }
+
     if (!forceRefresh) {
       final head = getCachedHead(videoId);
       if (head != null) return Future.value(head.stream);

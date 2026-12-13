@@ -1489,14 +1489,12 @@ class AudioManager extends ChangeNotifier {
     _recoveringTrack = true;
     try {
       // 1. Retry the exact same track ID using fresh ANDROID_VR InnerTube stream + headers
-      final direct = await InnerTubeStreamClient.resolveAudioStream(
+      final directUrl = await InnerTubeStreamClient.getPlayableUrl(
         failed.id,
         forceRefresh: true,
       );
-      if (direct != null) {
-        await player.setAudioSource(
-          AudioSource.uri(Uri.parse(direct.url), headers: direct.headers),
-        );
+      if (directUrl != null) {
+        await player.setAudioSource(AudioSource.uri(Uri.parse(directUrl)));
         await player.play();
         return true;
       }
@@ -1508,14 +1506,12 @@ class AudioManager extends ChangeNotifier {
       );
       final alt = SearchPrecision.pickOfficialAudioAlternate(failed, candidates);
       if (alt != null) {
-        final altStream = await InnerTubeStreamClient.resolveAudioStream(
+        final altUrl = await InnerTubeStreamClient.getPlayableUrl(
           alt.id,
           forceRefresh: true,
         );
-        if (altStream != null) {
-          await player.setAudioSource(
-            AudioSource.uri(Uri.parse(altStream.url), headers: altStream.headers),
-          );
+        if (altUrl != null) {
+          await player.setAudioSource(AudioSource.uri(Uri.parse(altUrl)));
           await player.play();
           return true;
         }
