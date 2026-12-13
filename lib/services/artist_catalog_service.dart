@@ -29,6 +29,7 @@ class ArtistCatalogService {
 
   static Future<List<Track>> fetchFullDiscography(
     String artistName, {
+    String? channelIdHint,
     int maxTracks = 150,
     bool forceRefresh = false,
   }) async {
@@ -69,7 +70,10 @@ class ArtistCatalogService {
       collected.add(t);
     }
 
-    final channelId = await _findArtistChannelId(cleanArtist);
+    final validHint = (channelIdHint != null && channelIdHint.startsWith('UC'))
+        ? channelIdHint
+        : null;
+    final channelId = validHint ?? await _findArtistChannelId(cleanArtist);
     if (channelId != null) {
       final browseData = await _postBrowse(browseId: channelId);
       if (browseData != null) {

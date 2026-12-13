@@ -759,7 +759,7 @@ class AudioManager extends ChangeNotifier {
       'http://127.0.0.1:${_proxyServer!.port}/stream?id=${track.id}&r=$requestId',
     );
 
-    await player.setAudioSource(AudioSource.uri(proxyUri));
+    await player.setAudioSource((playable.url.startsWith('https://') ? AudioSource.uri(Uri.parse(playable.url), headers: playable.headers) : AudioSource.uri(proxyUri)));
   }
 
   Future<void> _handlePlaybackCompleted() async {
@@ -876,7 +876,6 @@ class AudioManager extends ChangeNotifier {
       if (episode.audioUrl.startsWith('yt://')) {
         final videoId = episode.audioUrl.substring(5);
         final playable = await musicService.getPlayableStream(videoId);
-        if (currentTrack != null && currentTrack!.id != videoId) return;
         if (requestId != _loadRequestId) return;
 
         _streamsByReqId[requestId] = (trackId: videoId, stream: playable);
@@ -889,7 +888,9 @@ class AudioManager extends ChangeNotifier {
         );
         try {
           await player.setAudioSource(
-            AudioSource.uri(proxyUri),
+            playable.url.startsWith('https://')
+                ? AudioSource.uri(Uri.parse(playable.url), headers: playable.headers)
+                : AudioSource.uri(proxyUri),
             initialPosition: resumePos,
           );
         } on PlayerException {
@@ -902,7 +903,9 @@ class AudioManager extends ChangeNotifier {
           if (requestId != _loadRequestId) return;
           _streamsByReqId[requestId] = (trackId: videoId, stream: verified);
           await player.setAudioSource(
-            AudioSource.uri(proxyUri),
+            verified.url.startsWith('https://')
+                ? AudioSource.uri(Uri.parse(verified.url), headers: verified.headers)
+                : AudioSource.uri(proxyUri),
             initialPosition: resumePos,
           );
         }
@@ -1363,6 +1366,7 @@ class AudioManager extends ChangeNotifier {
 
         try {
           await _loadIntoPlayer(track, playable, requestId);
+          _prefetchQueueNeighbors();
         } on PlayerException {
           if (requestId != _loadRequestId) return;
           musicService.invalidateStream(track.id);

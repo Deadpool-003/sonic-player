@@ -29,8 +29,14 @@ class _ArtistScreenState extends State<ArtistScreen> {
 
   Future<void> _loadArtistTracks() async {
     try {
-      final fetched =
-          await FollowManager.instance.fetchTracksForArtist(widget.artist);
+      var fetched = await ArtistCatalogService.fetchFullDiscography(
+        widget.artist.name,
+        channelIdHint: widget.artist.id,
+      );
+      if (fetched.isEmpty) {
+        fetched =
+            await FollowManager.instance.fetchTracksForArtist(widget.artist);
+      }
       if (!mounted) return;
       setState(() {
         _tracks = fetched;

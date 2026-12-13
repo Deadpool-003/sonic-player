@@ -913,6 +913,15 @@ class MusicService {
   }
 
   Stream<List<Track>> getArtistTracksStream(Artist artist) async* {
+    final fullCatalog = await ArtistCatalogService.fetchFullDiscography(
+      artist.name,
+      channelIdHint: artist.id,
+    );
+    if (fullCatalog.isNotEmpty) {
+      yield fullCatalog;
+      return;
+    }
+
     final cached = getCachedArtistTracks(artist.id);
     if (cached != null) {
       yield cached;
@@ -986,6 +995,12 @@ class MusicService {
   }
 
   Future<List<Track>> getArtistTracks(Artist artist) async {
+    final fullCatalog = await ArtistCatalogService.fetchFullDiscography(
+      artist.name,
+      channelIdHint: artist.id,
+    );
+    if (fullCatalog.isNotEmpty) return fullCatalog;
+
     List<Track> latest = [];
     await for (final list in getArtistTracksStream(artist)) {
       latest = list;
@@ -1115,15 +1130,15 @@ class MusicService {
     String videoId, {
     bool forceRefresh = false,
   }) async {
-    final proxyUrl = await InnerTubeStreamClient.getPlayableUrl(
+    final direct = await InnerTubeStreamClient.resolveAudioStream(
       videoId,
       forceRefresh: forceRefresh,
     );
-    if (proxyUrl != null) {
+    if (direct != null) {
       return PlayableStream(
-        url: proxyUrl,
-        headers: const <String, String>{},
-        qualityInfo: 'VISIONOS',
+        url: direct.url,
+        headers: direct.headers,
+        qualityInfo: direct.clientUsed,
       );
     }
 
