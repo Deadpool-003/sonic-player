@@ -1496,6 +1496,9 @@ class AudioManager extends ChangeNotifier {
       if (directUrl != null) {
         await player.setAudioSource(AudioSource.uri(Uri.parse(directUrl)));
         await player.play();
+      if (currentIndex >= 0 && currentIndex + 1 < queue.length) {
+        InnerTubeStreamClient.prefetchTrack(queue[currentIndex + 1].id);
+      }
         return true;
       }
 
@@ -1540,8 +1543,12 @@ void _setSilentOrDelayedError(String? message) {
         message.toLowerCase().contains('stream');
 
     if (failed != null && !isPodcastMode && looksUnplayable && !_recoveringTrack) {
-      _errorGraceTimer = Timer(const Duration(milliseconds: 500), () async {
-        if (player.playing) return;
+      _errorGraceTimer = Timer(const Duration(milliseconds: 2500), () async {
+        if (player.playing ||
+            player.processingState == ProcessingState.buffering ||
+            player.processingState == ProcessingState.loading) {
+          return;
+        }
         final recovered = await _tryRecoverWithMirrorTrack(failed);
         if (!recovered && !player.playing && hasNext) {
           playNext();
