@@ -330,8 +330,8 @@ class AudioManager extends ChangeNotifier {
       config: const AudioServiceConfig(
         androidNotificationChannelId: 'com.sonic.musicplayer.channel.audio',
         androidNotificationChannelName: 'Sonic Audio Playback',
-        androidNotificationOngoing: true,
-        androidStopForegroundOnPause: true,
+        androidNotificationOngoing: false,
+        androidStopForegroundOnPause: false,
         androidNotificationIcon: 'drawable/ic_stat_sonic',
       ),
     );
@@ -340,10 +340,10 @@ class AudioManager extends ChangeNotifier {
   final AudioPlayer player = AudioPlayer(
     audioLoadConfiguration: AudioLoadConfiguration(
       androidLoadControl: AndroidLoadControl(
-        minBufferDuration: const Duration(seconds: 25),
-        maxBufferDuration: const Duration(seconds: 90),
-        bufferForPlaybackDuration: const Duration(milliseconds: 100),
-        bufferForPlaybackAfterRebufferDuration: const Duration(milliseconds: 150),
+        minBufferDuration: const Duration(seconds: 30),
+        maxBufferDuration: const Duration(seconds: 120),
+        bufferForPlaybackDuration: const Duration(milliseconds: 500),
+        bufferForPlaybackAfterRebufferDuration: const Duration(milliseconds: 1500),
       ),
     ),
   );
@@ -823,13 +823,18 @@ class AudioManager extends ChangeNotifier {
       'http://127.0.0.1:${_proxyServer!.port}/stream?id=${track.id}&r=$requestId',
     );
 
-    await player.setAudioSource(
-      playable.url.startsWith('http://127.0.0.1:')
-          ? AudioSource.uri(Uri.parse(playable.url))
-          : (playable.url.startsWith('https://')
-              ? AudioSource.uri(Uri.parse(playable.url), headers: playable.headers)
-              : AudioSource.uri(proxyUri)),
-    );
+    await player
+        .setAudioSource(
+          playable.url.startsWith('http://127.0.0.1:')
+              ? AudioSource.uri(Uri.parse(playable.url))
+              : (playable.url.startsWith('https://')
+                  ? AudioSource.uri(
+                      Uri.parse(playable.url),
+                      headers: playable.headers.isEmpty ? null : playable.headers,
+                    )
+                  : AudioSource.uri(proxyUri)),
+        )
+        .timeout(const Duration(seconds: 12));
   }
 
   Future<void> _handlePlaybackCompleted() async {
@@ -1441,15 +1446,32 @@ class AudioManager extends ChangeNotifier {
         try {
           await _loadIntoPlayer(track, playable, requestId);
           _prefetchQueueNeighbors();
-        } on PlayerException {
+        } catch (firstErr) {
+          if (firstErr is PlayerInterruptedException) rethrow;
           if (requestId != _loadRequestId) return;
+          InnerTubeStreamClient.markClientFailed(track.id, playable.qualityInfo);
           musicService.invalidateStream(track.id);
           final verified = await musicService.getPlayableStream(
             track.id,
             forceRefresh: true,
           );
           if (requestId != _loadRequestId) return;
-          await _loadIntoPlayer(track, verified, requestId);
+          try {
+            await _loadIntoPlayer(track, verified, requestId);
+            _prefetchQueueNeighbors();
+          } catch (secondErr) {
+            if (secondErr is PlayerInterruptedException) rethrow;
+            if (requestId != _loadRequestId) return;
+            InnerTubeStreamClient.markClientFailed(track.id, verified.qualityInfo);
+            musicService.invalidateStream(track.id);
+            final third = await musicService.getPlayableStream(
+              track.id,
+              forceRefresh: true,
+            );
+            if (requestId != _loadRequestId) return;
+            await _loadIntoPlayer(track, third, requestId);
+            _prefetchQueueNeighbors();
+          }
         }
 
         if (requestId != _loadRequestId) return;

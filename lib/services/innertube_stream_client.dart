@@ -15,6 +15,8 @@ class ResolvedAudioStream {
   final String mimeType;
   final int contentLength;
   final bool isHls;
+  final bool needsProxy;
+  final int priority;
 
   const ResolvedAudioStream({
     required this.url,
@@ -23,6 +25,8 @@ class ResolvedAudioStream {
     required this.mimeType,
     required this.contentLength,
     this.isHls = false,
+    this.needsProxy = false,
+    this.priority = 50,
   });
 }
 
@@ -45,6 +49,7 @@ class InnerTubeStreamClient {
   static final Map<String, ({ResolvedAudioStream stream, DateTime expiresAt})>
       _cache = {};
   static final Map<String, Future<ResolvedAudioStream?>> _inFlightResolve = {};
+  static final Map<String, Set<String>> _failedClients = {};
 
   static String? _visitorData;
   static DateTime? _visitorFetchedAt;
@@ -70,12 +75,31 @@ class InnerTubeStreamClient {
   static const String _tvUa =
       'Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version';
 
+  static const List<String> _pipedInstances = [
+    'https://pipedapi.kavin.rocks',
+    'https://api.piped.private.coffee',
+    'https://pipedapi.adminforge.de',
+  ];
+
   static http.Client _createHttpClient() {
     final io = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 7)
+      ..connectionTimeout = const Duration(seconds: 6)
       ..idleTimeout = const Duration(seconds: 15)
-      ..maxConnectionsPerHost = 8;
+      ..maxConnectionsPerHost = 10;
     return IOClient(io);
+  }
+
+  static void markClientFailed(String videoId, String? clientTag) {
+    final cleanId = videoId.trim();
+    final tag = (clientTag ?? '').trim();
+    if (cleanId.isEmpty || tag.isEmpty) return;
+    _failedClients.putIfAbsent(cleanId, () => <String>{}).add(tag);
+    _cache.remove(cleanId);
+    _inFlightResolve.remove(cleanId);
+  }
+
+  static void clearFailedClients(String videoId) {
+    _failedClients.remove(videoId.trim());
   }
 
   static Future<String?> _getVisitorData({bool forceRefresh = false}) async {
@@ -110,7 +134,7 @@ class InnerTubeStreamClient {
               },
             }),
           )
-          .timeout(const Duration(seconds: 5));
+          .timeout(const Duration(seconds: 4));
       if (res.statusCode == 200) {
         final j = jsonDecode(res.body);
         final vd =
@@ -119,23 +143,6 @@ class InnerTubeStreamClient {
           _visitorData = vd;
           _visitorFetchedAt = DateTime.now();
           return vd;
-        }
-      }
-    } catch (_) {}
-
-    try {
-      final res = await _http
-          .get(
-            Uri.parse('https://www.youtube.com/sw.js_data'),
-            headers: const {'User-Agent': _visionOsUa},
-          )
-          .timeout(const Duration(seconds: 5));
-      if (res.statusCode == 200) {
-        final m = RegExp(r'"(Cg[a-zA-Z0-9_%-]{10,})"').firstMatch(res.body);
-        if (m != null) {
-          _visitorData = Uri.decodeComponent(m.group(1)!);
-          _visitorFetchedAt = DateTime.now();
-          return _visitorData;
         }
       }
     } catch (_) {}
@@ -162,7 +169,10 @@ class InnerTubeStreamClient {
     if (clean.isEmpty) return;
     try {
       final stream = await resolveAudioStream(clean);
-      if (stream != null && !stream.isHls && stream.contentLength > 0) {
+      if (stream != null &&
+          !stream.isHls &&
+          stream.needsProxy &&
+          stream.contentLength > 0) {
         _triggerBlockPrefetch(clean, stream, 0);
       }
     } catch (_) {}
@@ -178,9 +188,6 @@ class InnerTubeStreamClient {
     }
   }
 
-  /// Returns a ready-to-play target:
-  /// - Pure Audio-Only HLS (.m3u8) -> direct HTTPS to native Android ExoPlayer (ZERO proxy!)
-  /// - Non-HLS fallback -> single bounded-range 127.0.0.1 proxy
   static Future<PlayableTarget?> getPlayableTarget(
     String videoId, {
     bool forceRefresh = false,
@@ -192,15 +199,15 @@ class InnerTubeStreamClient {
     final stream = await resolveAudioStream(
       clean,
       forceRefresh: forceRefresh,
-    );
+    ).timeout(const Duration(seconds: 12), onTimeout: () => null);
     if (stream == null) return null;
 
-    if (stream.isHls) {
+    if (stream.isHls || !stream.needsProxy) {
       return PlayableTarget(
         url: stream.url,
         headers: stream.headers,
         clientUsed: stream.clientUsed,
-        isHls: true,
+        isHls: stream.isHls,
       );
     }
 
@@ -249,7 +256,10 @@ class InnerTubeStreamClient {
     if (!forceRefresh) {
       final cached = _cache[cleanId];
       if (cached != null && DateTime.now().isBefore(cached.expiresAt)) {
-        return cached.stream;
+        final failed = _failedClients[cleanId];
+        if (failed == null || !failed.contains(cached.stream.clientUsed)) {
+          return cached.stream;
+        }
       }
       final existing = _inFlightResolve[cleanId];
       if (existing != null) return existing;
@@ -271,21 +281,20 @@ class InnerTubeStreamClient {
     required bool forceRefresh,
   }) async {
     final vd = await _getVisitorData(forceRefresh: forceRefresh);
-    ResolvedAudioStream? fallback;
+    final blocked = _failedClients[cleanId] ?? const <String>{};
 
-    Future<ResolvedAudioStream?> tryClient({
+    Future<List<ResolvedAudioStream>> runClient({
       required String clientTag,
       required String clientIdHeader,
       required String clientVersion,
       required String userAgent,
       required Map<String, dynamic> clientContext,
-      bool preferHls = true,
     }) async {
       final ctx = Map<String, dynamic>.from(clientContext);
       if (vd != null && vd.isNotEmpty) {
         ctx['visitorData'] = vd;
       }
-      final res = await _fetchFromInnerTube(
+      return _fetchCandidatesFromInnerTube(
         videoId: cleanId,
         clientTag: clientTag,
         clientIdHeader: clientIdHeader,
@@ -293,127 +302,101 @@ class InnerTubeStreamClient {
         userAgent: userAgent,
         visitorData: vd,
         clientContext: ctx,
-        preferHls: preferHls,
+        blockedClients: blocked,
       );
-      if (res == null) return null;
-      if (res.verifiedFullLength) return res.stream;
-      fallback ??= res.stream;
-      return null;
     }
 
-    // 1. PRIMARY: VISIONOS Audio-Only HLS (.m3u8) -> Native ExoPlayer, zero PO-token 403s
-    final vision = await tryClient(
-      clientTag: 'VISIONOS',
-      clientIdHeader: '101',
-      clientVersion: '1.02',
-      userAgent: _visionOsUa,
-      preferHls: true,
-      clientContext: const {
-        'clientName': 'VISIONOS',
-        'clientVersion': '1.02',
-        'deviceMake': 'Apple',
-        'deviceModel': 'RealityDevice17,1',
-        'osName': 'visionOS',
-        'osVersion': '26.5.23O471',
-        'hl': 'en',
-        'gl': 'IN',
-      },
-    );
-    if (vision != null) return _save(cleanId, vision);
+    // WAVE 1: Race VISIONOS (HLS + muxed), ANDROID_VR (muxed itag 18 + audio), and IOS in parallel (~1s)
+    final wave1Lists = await Future.wait<List<ResolvedAudioStream>>([
+      runClient(
+        clientTag: 'VISIONOS',
+        clientIdHeader: '101',
+        clientVersion: '1.02',
+        userAgent: _visionOsUa,
+        clientContext: const {
+          'clientName': 'VISIONOS',
+          'clientVersion': '1.02',
+          'deviceMake': 'Apple',
+          'deviceModel': 'RealityDevice17,1',
+          'osName': 'visionOS',
+          'osVersion': '26.5.23O471',
+          'hl': 'en',
+          'gl': 'IN',
+        },
+      ),
+      runClient(
+        clientTag: 'ANDROID_VR',
+        clientIdHeader: '28',
+        clientVersion: '1.65.10',
+        userAgent: _vrUa,
+        clientContext: const {
+          'clientName': 'ANDROID_VR',
+          'clientVersion': '1.65.10',
+          'deviceMake': 'Oculus',
+          'deviceModel': 'Quest 3',
+          'androidSdkVersion': 32,
+          'osName': 'Android',
+          'osVersion': '12L',
+          'hl': 'en',
+          'gl': 'IN',
+        },
+      ),
+      runClient(
+        clientTag: 'IOS',
+        clientIdHeader: '5',
+        clientVersion: '20.11.6',
+        userAgent: _iosUa,
+        clientContext: const {
+          'clientName': 'IOS',
+          'clientVersion': '20.11.6',
+          'deviceMake': 'Apple',
+          'deviceModel': 'iPhone16,2',
+          'osName': 'iPhone',
+          'osVersion': '18.3.2.22D82',
+          'hl': 'en',
+          'gl': 'IN',
+        },
+      ),
+    ]);
 
-    // 2. Fallback: IOS (HLS audio-only first, then muxed/adaptive)
-    final ios = await tryClient(
-      clientTag: 'IOS',
-      clientIdHeader: '5',
-      clientVersion: '20.11.6',
-      userAgent: _iosUa,
-      preferHls: true,
-      clientContext: const {
-        'clientName': 'IOS',
-        'clientVersion': '20.11.6',
-        'deviceMake': 'Apple',
-        'deviceModel': 'iPhone16,2',
-        'osName': 'iPhone',
-        'osVersion': '18.3.2.22D82',
-        'hl': 'en',
-        'gl': 'IN',
-      },
-    );
-    if (ios != null) return _save(cleanId, ios);
+    final wave1 = wave1Lists
+        .expand((l) => l)
+        .where((s) => !blocked.contains(s.clientUsed))
+        .toList()
+      ..sort((a, b) => b.priority.compareTo(a.priority));
 
-    // 3. Fallback: ANDROID_VR (muxed format 18 / adaptive)
-    final vr = await tryClient(
-      clientTag: 'ANDROID_VR',
-      clientIdHeader: '28',
-      clientVersion: '1.65.10',
-      userAgent: _vrUa,
-      preferHls: true,
-      clientContext: const {
-        'clientName': 'ANDROID_VR',
-        'clientVersion': '1.65.10',
-        'deviceMake': 'Oculus',
-        'deviceModel': 'Quest 3',
-        'androidSdkVersion': 32,
-        'osName': 'Android',
-        'osVersion': '12L',
-        'hl': 'en',
-        'gl': 'IN',
-      },
-    );
-    if (vr != null) return _save(cleanId, vr);
-
-    // 4. Fallback: TVHTML5
-    final tv = await tryClient(
-      clientTag: 'TVHTML5',
-      clientIdHeader: '7',
-      clientVersion: '7.20260707.07.00',
-      userAgent: _tvUa,
-      preferHls: true,
-      clientContext: const {
-        'clientName': 'TVHTML5',
-        'clientVersion': '7.20260707.07.00',
-        'hl': 'en',
-        'gl': 'IN',
-      },
-    );
-    if (tv != null) return _save(cleanId, tv);
-
-    // 5. Final fallback: youtube_explode_dart
-    final yt = YoutubeExplode();
-    try {
-      final manifest = await yt.videos.streams
-          .getManifest(cleanId)
-          .timeout(const Duration(seconds: 8));
-      final candidates = <StreamInfo>[
-        ...manifest.audioOnly.toList()
-          ..sort(
-            (a, b) => b.bitrate.bitsPerSecond.compareTo(a.bitrate.bitsPerSecond),
-          ),
-        ...manifest.muxed,
-      ];
-      final hdrs = const {'User-Agent': _visionOsUa};
-      for (final info in candidates.take(4)) {
-        final url = info.url.toString();
-        final probe =
-            await _probeStream(url, hdrs, knownLen: info.size.totalBytes);
-        if (probe != null && probe.contentLength > 0) {
-          final resolved = ResolvedAudioStream(
-            url: url,
-            headers: hdrs,
-            clientUsed: 'youtube_explode',
-            mimeType: probe.mimeType,
-            contentLength: probe.contentLength,
-          );
-          if (probe.passedMidTrack) return _save(cleanId, resolved);
-          fallback ??= resolved;
-        }
-      }
-    } catch (_) {
-    } finally {
-      yt.close();
+    if (wave1.isNotEmpty) {
+      return _save(cleanId, wave1.first);
     }
 
-    if (fallback != null) return _save(cleanId, fallback!);
+    // WAVE 2: Fallback race (TVHTML5 + youtube_explode_dart + Piped mirrors for flagged mobile IPs)
+    final wave2Lists = await Future.wait<List<ResolvedAudioStream>>([
+      runClient(
+        clientTag: 'TVHTML5',
+        clientIdHeader: '7',
+        clientVersion: '7.20260707.07.00',
+        userAgent: _tvUa,
+        clientContext: const {
+          'clientName': 'TVHTML5',
+          'clientVersion': '7.20260707.07.00',
+          'hl': 'en',
+          'gl': 'IN',
+        },
+      ),
+      _fetchFromYoutubeExplode(cleanId, blocked),
+      _fetchFromPipedMirrors(cleanId, blocked),
+    ]);
+
+    final wave2 = wave2Lists
+        .expand((l) => l)
+        .where((s) => !blocked.contains(s.clientUsed))
+        .toList()
+      ..sort((a, b) => b.priority.compareTo(a.priority));
+
+    if (wave2.isNotEmpty) {
+      return _save(cleanId, wave2.first);
+    }
+
     return null;
   }
 
@@ -425,122 +408,7 @@ class InnerTubeStreamClient {
     return stream;
   }
 
-  /// Extracts the highest-quality PURE AUDIO-ONLY .m3u8 playlist from YouTube's master HLS manifest
-  /// (avoids downloading any video bytes while keeping 100% native ExoPlayer HLS seeking).
-  static Future<ResolvedAudioStream?> _extractAudioOnlyHls(
-    String masterHlsUrl,
-    Map<String, String> headers,
-    String clientTag,
-  ) async {
-    try {
-      final res = await _http
-          .get(Uri.parse(masterHlsUrl), headers: headers)
-          .timeout(const Duration(seconds: 6));
-      if (res.statusCode != 200 || !res.body.contains('#EXTM3U')) return null;
-
-      final body = res.body;
-      final audioTracks = <({String uri, int score})>[];
-
-      for (final line in body.split(RegExp(r'\r?\n'))) {
-        final trimmed = line.trim();
-        if (!trimmed.startsWith('#EXT-X-MEDIA:') ||
-            !trimmed.contains('TYPE=AUDIO')) {
-          continue;
-        }
-        final uriMatch = RegExp(r'URI="([^"]+)"').firstMatch(trimmed);
-        if (uriMatch == null) continue;
-        final mediaUri = uriMatch.group(1)!;
-        if (mediaUri.isEmpty) continue;
-
-        int score = 10;
-        if (trimmed.contains('DEFAULT=YES')) score += 100;
-        if (trimmed.contains('AUTOSELECT=YES')) score += 20;
-        if (mediaUri.contains('/itag/234/') ||
-            trimmed.contains('GROUP-ID="234"')) {
-          score += 50; // 128 kbps AAC audio-only HLS
-        } else if (mediaUri.contains('/itag/140/') ||
-            trimmed.contains('GROUP-ID="140"')) {
-          score += 45;
-        } else if (mediaUri.contains('/itag/233/') ||
-            trimmed.contains('GROUP-ID="233"')) {
-          score += 20; // 48 kbps AAC fallback
-        }
-        // Avoid descriptive audio tracks if standard track exists
-        if (trimmed.toLowerCase().contains('descriptive')) score -= 80;
-
-        audioTracks.add((uri: mediaUri, score: score));
-      }
-
-      if (audioTracks.isNotEmpty) {
-        audioTracks.sort((a, b) => b.score.compareTo(a.score));
-        for (final cand in audioTracks.take(2)) {
-          final ok = await _verifyHlsMediaPlaylist(cand.uri, headers);
-          if (ok) {
-            return ResolvedAudioStream(
-              url: cand.uri,
-              headers: headers,
-              clientUsed: '$clientTag-hls-audio',
-              mimeType: 'application/vnd.apple.mpegurl',
-              contentLength: 0,
-              isHls: true,
-            );
-          }
-        }
-      }
-
-      // Fallback: lowest-bandwidth variant from master manifest (or master itself)
-      return ResolvedAudioStream(
-        url: masterHlsUrl,
-        headers: headers,
-        clientUsed: '$clientTag-hls',
-        mimeType: 'application/vnd.apple.mpegurl',
-        contentLength: 0,
-        isHls: true,
-      );
-    } catch (_) {
-      return null;
-    }
-  }
-
-  /// Verifies the audio-only HLS playlist has real segments and a mid-track segment returns HTTP 200
-  static Future<bool> _verifyHlsMediaPlaylist(
-    String playlistUrl,
-    Map<String, String> headers,
-  ) async {
-    try {
-      final res = await _http
-          .get(Uri.parse(playlistUrl), headers: headers)
-          .timeout(const Duration(seconds: 5));
-      if (res.statusCode != 200 || !res.body.contains('#EXTINF')) return false;
-
-      final segments = res.body
-          .split(RegExp(r'\r?\n'))
-          .map((l) => l.trim())
-          .where((l) => l.startsWith('https://'))
-          .toList();
-      if (segments.isEmpty) return false;
-
-      // Verify mid-song segment returns 200 (proves no 60s PO-token cutoff!)
-      final midSeg = segments[segments.length ~/ 2];
-      final segRes = await _http
-          .head(Uri.parse(midSeg), headers: headers)
-          .timeout(const Duration(seconds: 5));
-      if (segRes.statusCode == 200 || segRes.statusCode == 206) return true;
-
-      final getRes = await _http
-          .get(
-            Uri.parse(midSeg),
-            headers: {...headers, 'Range': 'bytes=0-1023'},
-          )
-          .timeout(const Duration(seconds: 5));
-      return getRes.statusCode == 200 || getRes.statusCode == 206;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  static Future<({ResolvedAudioStream stream, bool verifiedFullLength})?>
-      _fetchFromInnerTube({
+  static Future<List<ResolvedAudioStream>> _fetchCandidatesFromInnerTube({
     required String videoId,
     required String clientTag,
     required String clientIdHeader,
@@ -548,8 +416,9 @@ class InnerTubeStreamClient {
     required String userAgent,
     required String? visitorData,
     required Map<String, dynamic> clientContext,
-    required bool preferHls,
+    required Set<String> blockedClients,
   }) async {
+    final results = <ResolvedAudioStream>[];
     try {
       final uri = Uri.parse(
         'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
@@ -575,155 +444,396 @@ class InnerTubeStreamClient {
               'racyCheckOk': true,
             }),
           )
-          .timeout(const Duration(seconds: 6));
+          .timeout(const Duration(seconds: 5));
 
-      if (res.statusCode != 200) return null;
+      if (res.statusCode != 200) return results;
       final data = jsonDecode(res.body);
-      if (data is! Map) return null;
+      if (data is! Map) return results;
 
       final playability = data['playabilityStatus'];
-      if (playability is Map && playability['status'] != 'OK') return null;
+      if (playability is Map && playability['status'] != 'OK') return results;
 
       final streaming = data['streamingData'];
-      if (streaming is! Map) return null;
+      if (streaming is! Map) return results;
 
       final headers = <String, String>{'User-Agent': userAgent};
       final hlsUrl = streaming['hlsManifestUrl'] as String?;
 
-      // 1. Try Pure Audio-Only HLS first (verified mid-song HTTP 200, native ExoPlayer)
-      if (preferHls && hlsUrl != null && hlsUrl.isNotEmpty) {
-        final audioHls = await _extractAudioOnlyHls(hlsUrl, headers, clientTag);
-        if (audioHls != null) {
-          return (stream: audioHls, verifiedFullLength: true);
+      // 1. Check HLS (extract pure audio-only .m3u8 AND keep master .m3u8 as backup)
+      if (hlsUrl != null && hlsUrl.isNotEmpty) {
+        final hlsCandidates = await _extractHlsCandidates(
+          hlsUrl,
+          headers,
+          clientTag,
+          blockedClients,
+        );
+        results.addAll(hlsCandidates);
+        // Fast path: if verified audio-only HLS succeeded, return immediately
+        if (hlsCandidates.any((c) => c.priority >= 95)) {
+          return results;
         }
       }
 
-      final adaptive = (streaming['adaptiveFormats'] as List?) ?? const [];
+      // 2. Check Muxed MP4 (itag 18 is PO-token-exempt on ANDROID_VR / VISIONOS / IOS)
       final muxed = (streaming['formats'] as List?) ?? const [];
-
-      final audioFormats = [];
-      for (final f in adaptive.whereType()) {
-        final mime = (f['mimeType'] as String? ?? '').toLowerCase();
-        final url = f['url'] as String?;
-        if (mime.startsWith('audio/') && url != null && url.isNotEmpty) {
-          audioFormats.add(f);
-        }
-      }
-
-      audioFormats.sort((a, b) {
-        final aMp4 = (a['mimeType'] as String? ?? '').contains('audio/mp4') ? 1 : 0;
-        final bMp4 = (b['mimeType'] as String? ?? '').contains('audio/mp4') ? 1 : 0;
-        if (aMp4 != bMp4) return bMp4.compareTo(aMp4);
-        final aRate = (a['bitrate'] as num?)?.toInt() ?? 0;
-        final bRate = (b['bitrate'] as num?)?.toInt() ?? 0;
-        return bRate.compareTo(aRate);
-      });
-
-      ({ResolvedAudioStream stream, bool verifiedFullLength})? fallback;
-
-      for (final f in audioFormats.take(2)) {
-        final url = f['url'] as String;
-        final knownLen = int.tryParse('${f['contentLength'] ?? ''}') ?? 0;
-        final rawMime =
-            (f['mimeType'] as String? ?? 'audio/mp4').split(';').first.trim();
-        final probe = await _probeStream(
-          url,
-          headers,
-          knownLen: knownLen,
-          fallbackMime: rawMime,
-        );
-        if (probe != null && probe.contentLength > 0) {
-          final cand = (
-            stream: ResolvedAudioStream(
-              url: url,
-              headers: headers,
-              clientUsed: clientTag,
-              mimeType: probe.mimeType,
-              contentLength: probe.contentLength,
-            ),
-            verifiedFullLength: probe.passedMidTrack,
+      if (!blockedClients.contains('$clientTag-muxed')) {
+        for (final f in muxed.whereType()) {
+          final url = f['url'] as String?;
+          if (url == null || url.isEmpty) continue;
+          final knownLen = int.tryParse('${f['contentLength'] ?? ''}') ?? 0;
+          final rawMime =
+              (f['mimeType'] as String? ?? 'video/mp4').split(';').first.trim();
+          final probe = await _probeHttpStream(
+            url,
+            headers,
+            knownLen: knownLen,
+            fallbackMime: rawMime,
           );
-          if (probe.passedMidTrack) return cand;
-          fallback ??= cand;
+          if (probe != null) {
+            results.add(
+              ResolvedAudioStream(
+                url: url,
+                headers: headers,
+                clientUsed: '$clientTag-muxed',
+                mimeType: probe.mimeType,
+                contentLength: probe.contentLength,
+                isHls: false,
+                needsProxy: !probe.openRangeOk,
+                priority: probe.openRangeOk ? 85 : 65,
+              ),
+            );
+            break;
+          }
         }
       }
 
-      for (final f in muxed.whereType()) {
-        final url = f['url'] as String?;
-        if (url == null || url.isEmpty) continue;
-        final knownLen = int.tryParse('${f['contentLength'] ?? ''}') ?? 0;
-        final rawMime =
-            (f['mimeType'] as String? ?? 'video/mp4').split(';').first.trim();
-        final probe = await _probeStream(
-          url,
-          headers,
-          knownLen: knownLen,
-          fallbackMime: rawMime,
-        );
-        if (probe != null && probe.contentLength > 0) {
-          final cand = (
-            stream: ResolvedAudioStream(
-              url: url,
-              headers: headers,
-              clientUsed: '$clientTag-muxed',
-              mimeType: probe.mimeType,
-              contentLength: probe.contentLength,
-            ),
-            verifiedFullLength: probe.passedMidTrack,
+      // 3. Check Adaptive Audio (itag 140 / 251)
+      final adaptive = (streaming['adaptiveFormats'] as List?) ?? const [];
+      if (!blockedClients.contains(clientTag)) {
+        final audioFormats = [];
+        for (final f in adaptive.whereType()) {
+          final mime = (f['mimeType'] as String? ?? '').toLowerCase();
+          final url = f['url'] as String?;
+          if (mime.startsWith('audio/') && url != null && url.isNotEmpty) {
+            audioFormats.add(f);
+          }
+        }
+        audioFormats.sort((a, b) {
+          final aMp4 =
+              (a['mimeType'] as String? ?? '').contains('audio/mp4') ? 1 : 0;
+          final bMp4 =
+              (b['mimeType'] as String? ?? '').contains('audio/mp4') ? 1 : 0;
+          if (aMp4 != bMp4) return bMp4.compareTo(aMp4);
+          final aRate = (a['bitrate'] as num?)?.toInt() ?? 0;
+          final bRate = (b['bitrate'] as num?)?.toInt() ?? 0;
+          return bRate.compareTo(aRate);
+        });
+
+        for (final f in audioFormats.take(2)) {
+          final url = f['url'] as String;
+          final knownLen = int.tryParse('${f['contentLength'] ?? ''}') ?? 0;
+          final rawMime =
+              (f['mimeType'] as String? ?? 'audio/mp4').split(';').first.trim();
+          final probe = await _probeHttpStream(
+            url,
+            headers,
+            knownLen: knownLen,
+            fallbackMime: rawMime,
           );
-          if (probe.passedMidTrack) return cand;
-          fallback ??= cand;
+          if (probe != null) {
+            results.add(
+              ResolvedAudioStream(
+                url: url,
+                headers: headers,
+                clientUsed: clientTag,
+                mimeType: probe.mimeType,
+                contentLength: probe.contentLength,
+                isHls: false,
+                needsProxy: !probe.openRangeOk,
+                priority: probe.openRangeOk ? 92 : 70,
+              ),
+            );
+            break;
+          }
         }
       }
-
-      return fallback;
     } catch (_) {}
-    return null;
+    return results;
   }
 
-  static Future<({int contentLength, String mimeType, bool passedMidTrack})?>
-      _probeStream(
+  static Future<List<ResolvedAudioStream>> _extractHlsCandidates(
+    String masterHlsUrl,
+    Map<String, String> headers,
+    String clientTag,
+    Set<String> blockedClients,
+  ) async {
+    final out = <ResolvedAudioStream>[];
+    try {
+      final masterUri = Uri.parse(masterHlsUrl);
+      final res = await _http
+          .get(masterUri, headers: headers)
+          .timeout(const Duration(seconds: 5));
+      if (res.statusCode != 200 || !res.body.contains('#EXTM3U')) return out;
+
+      final audioTag = '$clientTag-hls-audio';
+      final masterTag = '$clientTag-hls-master';
+
+      if (!blockedClients.contains(audioTag)) {
+        final audioTracks = <({String uri, int score})>[];
+        for (final line in res.body.split(RegExp(r'\r?\n'))) {
+          final trimmed = line.trim();
+          if (!trimmed.startsWith('#EXT-X-MEDIA:') ||
+              !trimmed.contains('TYPE=AUDIO')) {
+            continue;
+          }
+          final uriMatch = RegExp(r'URI="([^"]+)"').firstMatch(trimmed);
+          if (uriMatch == null) continue;
+          final rawUri = uriMatch.group(1)!;
+          if (rawUri.isEmpty) continue;
+          final resolvedUri = masterUri.resolve(rawUri).toString();
+
+          int score = 10;
+          if (trimmed.contains('DEFAULT=YES')) score += 100;
+          if (trimmed.contains('AUTOSELECT=YES')) score += 20;
+          if (resolvedUri.contains('/itag/234/') ||
+              trimmed.contains('GROUP-ID="234"')) {
+            score += 50;
+          } else if (resolvedUri.contains('/itag/140/') ||
+              trimmed.contains('GROUP-ID="140"')) {
+            score += 45;
+          } else if (resolvedUri.contains('/itag/233/') ||
+              trimmed.contains('GROUP-ID="233"')) {
+            score += 20;
+          }
+          if (trimmed.toLowerCase().contains('descriptive')) score -= 80;
+          audioTracks.add((uri: resolvedUri, score: score));
+        }
+
+        audioTracks.sort((a, b) => b.score.compareTo(a.score));
+        for (final cand in audioTracks.take(2)) {
+          final ok = await _verifyHlsMediaPlaylist(cand.uri, headers);
+          if (ok) {
+            out.add(
+              ResolvedAudioStream(
+                url: cand.uri,
+                headers: headers,
+                clientUsed: audioTag,
+                mimeType: 'application/vnd.apple.mpegurl',
+                contentLength: 0,
+                isHls: true,
+                needsProxy: false,
+                priority: 100,
+              ),
+            );
+            break;
+          }
+        }
+      }
+
+      if (!blockedClients.contains(masterTag)) {
+        out.add(
+          ResolvedAudioStream(
+            url: masterHlsUrl,
+            headers: headers,
+            clientUsed: masterTag,
+            mimeType: 'application/vnd.apple.mpegurl',
+            contentLength: 0,
+            isHls: true,
+            needsProxy: false,
+            priority: 80,
+          ),
+        );
+      }
+    } catch (_) {}
+    return out;
+  }
+
+  static Future<bool> _verifyHlsMediaPlaylist(
+    String playlistUrl,
+    Map<String, String> headers,
+  ) async {
+    try {
+      final plUri = Uri.parse(playlistUrl);
+      final res = await _http
+          .get(plUri, headers: headers)
+          .timeout(const Duration(seconds: 4));
+      if (res.statusCode != 200 || !res.body.contains('#EXTINF')) return false;
+
+      final segments = <String>[];
+      for (final rawLine in res.body.split(RegExp(r'\r?\n'))) {
+        final line = rawLine.trim();
+        if (line.isEmpty || line.startsWith('#')) continue;
+        segments.add(plUri.resolve(line).toString());
+      }
+      if (segments.isEmpty) return false;
+
+      final midSeg = segments[segments.length ~/ 2];
+      final segRes = await _http
+          .get(
+            Uri.parse(midSeg),
+            headers: {...headers, 'Range': 'bytes=0-1023'},
+          )
+          .timeout(const Duration(seconds: 4));
+      return segRes.statusCode == 200 || segRes.statusCode == 206;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<({int contentLength, String mimeType, bool openRangeOk})?>
+      _probeHttpStream(
     String url,
     Map<String, String> headers, {
     int knownLen = 0,
     String fallbackMime = 'audio/mp4',
   }) async {
     try {
-      final int midOffset = knownLen > 1400000 ? 1250000 : 0;
+      final int midOffset = knownLen > 1400000 ? 1200000 : 0;
       final res = await _http
           .get(
             Uri.parse(url),
             headers: {...headers, 'Range': 'bytes=$midOffset-${midOffset + 1023}'},
           )
           .timeout(const Duration(seconds: 4));
+      if (res.statusCode != 200 && res.statusCode != 206) return null;
 
-      if (res.statusCode == 200 || res.statusCode == 206) {
-        int totalLen = knownLen;
-        final contentRange = res.headers['content-range'];
-        if (contentRange != null && contentRange.contains('/')) {
-          final parsed = int.tryParse(contentRange.split('/').last.trim());
-          if (parsed != null && parsed > 0) totalLen = parsed;
-        } else if (res.statusCode == 200 && midOffset == 0) {
-          final parsed = int.tryParse(res.headers['content-length'] ?? '');
-          if (parsed != null && parsed > 0) totalLen = parsed;
-        }
-        final ct = (res.headers['content-type'] ?? fallbackMime)
-            .split(';')
-            .first
-            .trim();
-        return (
-          contentLength: totalLen,
-          mimeType: ct.isEmpty ? fallbackMime : ct,
-          passedMidTrack: true,
-        );
+      int totalLen = knownLen;
+      final contentRange = res.headers['content-range'];
+      if (contentRange != null && contentRange.contains('/')) {
+        final parsed = int.tryParse(contentRange.split('/').last.trim());
+        if (parsed != null && parsed > 0) totalLen = parsed;
+      } else if (res.statusCode == 200 && midOffset == 0) {
+        final parsed = int.tryParse(res.headers['content-length'] ?? '');
+        if (parsed != null && parsed > 0) totalLen = parsed;
       }
-      return null;
+      final ct = (res.headers['content-type'] ?? fallbackMime)
+          .split(';')
+          .first
+          .trim();
+
+      // Quick open-range check so we know if native ExoPlayer can stream directly with zero proxy
+      bool openOk = false;
+      try {
+        final openReq = http.Request('GET', Uri.parse(url));
+        openReq.headers.addAll(headers);
+        openReq.headers['Range'] = 'bytes=0-';
+        final openResp =
+            await _http.send(openReq).timeout(const Duration(seconds: 3));
+        openOk = openResp.statusCode == 200 || openResp.statusCode == 206;
+        unawaited(openResp.stream.drain<void>().catchError((_) {}));
+      } catch (_) {}
+
+      return (
+        contentLength: totalLen,
+        mimeType: ct.isEmpty ? fallbackMime : ct,
+        openRangeOk: openOk,
+      );
     } catch (_) {
       return null;
     }
   }
 
-  // Fallback local proxy (ONLY used if a rare video lacks HLS audio-only stream)
+  static Future<List<ResolvedAudioStream>> _fetchFromYoutubeExplode(
+    String cleanId,
+    Set<String> blocked,
+  ) async {
+    if (blocked.contains('youtube_explode')) return const [];
+    final yt = YoutubeExplode();
+    try {
+      final manifest = await yt.videos.streams
+          .getManifest(cleanId)
+          .timeout(const Duration(seconds: 6));
+      final candidates = <StreamInfo>[
+        ...manifest.muxed,
+        ...manifest.audioOnly.toList()
+          ..sort(
+            (a, b) => b.bitrate.bitsPerSecond.compareTo(a.bitrate.bitsPerSecond),
+          ),
+      ];
+      final hdrs = const {'User-Agent': _visionOsUa};
+      for (final info in candidates.take(3)) {
+        final url = info.url.toString();
+        final probe = await _probeHttpStream(
+          url,
+          hdrs,
+          knownLen: info.size.totalBytes,
+        );
+        if (probe != null && probe.contentLength > 0) {
+          return [
+            ResolvedAudioStream(
+              url: url,
+              headers: hdrs,
+              clientUsed: 'youtube_explode',
+              mimeType: probe.mimeType,
+              contentLength: probe.contentLength,
+              isHls: false,
+              needsProxy: !probe.openRangeOk,
+              priority: probe.openRangeOk ? 75 : 55,
+            ),
+          ];
+        }
+      }
+    } catch (_) {
+    } finally {
+      yt.close();
+    }
+    return const [];
+  }
+
+  static Future<List<ResolvedAudioStream>> _fetchFromPipedMirrors(
+    String cleanId,
+    Set<String> blocked,
+  ) async {
+    if (blocked.contains('piped_mirror')) return const [];
+    final results = await Future.wait<ResolvedAudioStream?>(
+      _pipedInstances.map((base) async {
+        try {
+          final res = await _http
+              .get(Uri.parse('$base/streams/$cleanId'))
+              .timeout(const Duration(seconds: 4));
+          if (res.statusCode != 200) return null;
+          final data = jsonDecode(res.body);
+          if (data is! Map) return null;
+
+          final hls = data['hls'] as String?;
+          if (hls != null && hls.startsWith('https://')) {
+            return ResolvedAudioStream(
+              url: hls,
+              headers: const {'User-Agent': _visionOsUa},
+              clientUsed: 'piped_mirror',
+              mimeType: 'application/vnd.apple.mpegurl',
+              contentLength: 0,
+              isHls: true,
+              needsProxy: false,
+              priority: 72,
+            );
+          }
+
+          final audios = (data['audioStreams'] as List?) ?? const [];
+          for (final a in audios.whereType()) {
+            final url = a['url'] as String?;
+            final mime = (a['mimeType'] as String? ?? 'audio/mp4').toLowerCase();
+            if (url != null && url.startsWith('https://') && mime.contains('mp4')) {
+              return ResolvedAudioStream(
+                url: url,
+                headers: const {'User-Agent': _visionOsUa},
+                clientUsed: 'piped_mirror',
+                mimeType: 'audio/mp4',
+                contentLength: (a['contentLength'] as num?)?.toInt() ?? 0,
+                isHls: false,
+                needsProxy: false,
+                priority: 70,
+              );
+            }
+          }
+        } catch (_) {}
+        return null;
+      }),
+    );
+    return results.whereType<ResolvedAudioStream>().toList();
+  }
+
+  // Fallback local proxy (only used when a stream rejects open-ended ranges)
   static Future<void> _ensureProxyStarted() async {
     if (_proxyServer != null && _proxyPort != null) return;
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
