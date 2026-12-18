@@ -252,9 +252,15 @@ class AudioManager extends ChangeNotifier {
     final ids = <String>[];
     if (currentIndex + 1 < queue.length) ids.add(queue[currentIndex + 1].id);
     if (currentIndex + 2 < queue.length) ids.add(queue[currentIndex + 2].id);
+    if (currentIndex + 3 < queue.length) ids.add(queue[currentIndex + 3].id);
     if (currentIndex - 1 >= 0) ids.add(queue[currentIndex - 1].id);
     if (ids.isNotEmpty) {
       InnerTubeStreamClient.prefetchQueue(ids);
+    }
+    if ((autoRadioEnabled || isDjMode) &&
+        currentTrack != null &&
+        queue.length - currentIndex <= 2) {
+      _extendQueueSilently(currentTrack!);
     }
   }
 
@@ -342,8 +348,8 @@ class AudioManager extends ChangeNotifier {
       androidLoadControl: AndroidLoadControl(
         minBufferDuration: const Duration(seconds: 30),
         maxBufferDuration: const Duration(seconds: 120),
-        bufferForPlaybackDuration: const Duration(milliseconds: 500),
-        bufferForPlaybackAfterRebufferDuration: const Duration(milliseconds: 1500),
+        bufferForPlaybackDuration: const Duration(milliseconds: 100),
+        bufferForPlaybackAfterRebufferDuration: const Duration(milliseconds: 1200),
       ),
     ),
   );
@@ -825,16 +831,15 @@ class AudioManager extends ChangeNotifier {
 
     await player
         .setAudioSource(
-          playable.url.startsWith('http://127.0.0.1:')
-              ? AudioSource.uri(Uri.parse(playable.url))
-              : (playable.url.startsWith('https://')
-                  ? AudioSource.uri(
-                      Uri.parse(playable.url),
-                      headers: playable.headers.isEmpty ? null : playable.headers,
-                    )
-                  : AudioSource.uri(proxyUri)),
+          (playable.url.startsWith('http://127.0.0.1:') ||
+                  playable.url.startsWith('https://'))
+              ? AudioSource.uri(
+                  Uri.parse(playable.url),
+                  headers: playable.headers.isEmpty ? null : playable.headers,
+                )
+              : AudioSource.uri(proxyUri),
         )
-        .timeout(const Duration(seconds: 12));
+        .timeout(const Duration(seconds: 10));
   }
 
   Future<void> _handlePlaybackCompleted() async {
@@ -1422,7 +1427,7 @@ class AudioManager extends ChangeNotifier {
 
     try {
       await _ensureProxyServer();
-      await player.setSpeed(1.0);
+      if (player.speed != 1.0) await player.setSpeed(1.0);
 
       final offlineAudio = DownloadManager.instance.localAudioPath(track.id);
       final isOffline = offlineAudio != null;
